@@ -7,7 +7,7 @@ import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 export type Row = Record<string, unknown>;
 
 /** Igual que BUCKETS y bucket() en etl/build.py. */
-const BUCKETS = 32;
+const BUCKETS = 128;
 
 /** FNV-1a de 32 bits sobre UTF-8: el mismo cubo que calcula el ETL. */
 export function bucket(key: string): number {

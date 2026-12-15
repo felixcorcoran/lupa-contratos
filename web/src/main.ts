@@ -32,10 +32,17 @@ function esc(v: unknown): string {
 }
 
 /** Ficha oficial del expediente en la Plataforma, rehecha desde su identificador. */
-const fichaUrl = (evl: unknown) =>
-	typeof evl === 'string' && /^[A-Za-z0-9%._~-]+$/.test(evl)
-		? `https://contrataciondelestado.es/wps/poc?uri=deeplink:detalle_licitacion&idEvl=${evl}`
-		: null;
+/** idEvl de la Plataforma, o la URL https de la plataforma autonómica (fuente agregada). */
+const fichaUrl = (evl: unknown): string | null => {
+	if (typeof evl !== 'string') return null;
+	if (/^[A-Za-z0-9%._~-]+$/.test(evl)) return `https://contrataciondelestado.es/wps/poc?uri=deeplink:detalle_licitacion&idEvl=${evl}`;
+	try {
+		const u = new URL(evl);
+		return u.protocol === 'https:' ? u.href : null;
+	} catch {
+		return null;
+	}
+};
 
 const empresaHref = (nif: unknown) => `#/empresa/${encodeURIComponent(String(nif))}`;
 const organoHref = (name: unknown) => `#/organo/${encodeURIComponent(String(name))}`;
@@ -98,7 +105,7 @@ function awardsTable(rows: Row[], { showOrgano = true, showEmpresa = true } = {}
 				(r) => `<tr>
 			<td class="mono fecha" data-label="Fecha">${date(r.fecha)}</td>
 			<td class="objeto">
-				${fichaUrl(r.evl) ? `<a href="${esc(fichaUrl(r.evl))}" target="_blank" rel="noopener" title="Ver el expediente en la Plataforma de Contratación">${esc(r.objeto)}</a>` : esc(r.objeto)}
+				${fichaUrl(r.evl) ? `<a href="${esc(fichaUrl(r.evl))}" target="_blank" rel="noopener" title="Ver el expediente en su plataforma oficial">${esc(r.objeto)}</a>` : esc(r.objeto)}
 				<small>${esc(code(TIPO, r.tipo))} · ${esc(code(PROCEDIMIENTO, r.procedimiento))}${r.lote ? ` · Lote ${esc(r.lote)}` : ''}</small>
 			</td>
 			${showEmpresa ? `<td data-label="Adjudicataria"><a href="${empresaHref(r.adjudicatario_nif)}">${esc(r.adjudicatario)}</a></td>` : ''}
@@ -211,7 +218,7 @@ async function home(): Promise<string> {
 		<section class="hero">
 			<p class="kicker">Contratación pública en España · datos abiertos</p>
 			<h1>¿Quién gana los <em>contratos públicos</em>?</h1>
-			<p class="lede">Busca una empresa por su nombre o su CIF y mira qué le han adjudicado, quién se lo ha adjudicado y cuántas empresas compitieron. Todo sale de los expedientes que publica la Plataforma de Contratación del Sector Público.</p>
+			<p class="lede">Busca una empresa por su nombre o su CIF y mira qué le han adjudicado, quién se lo ha adjudicado y cuántas empresas compitieron. Todo sale de los datos abiertos de la Plataforma de Contratación del Sector Público, de las plataformas autonómicas y de los contratos menores.</p>
 			${searchBox()}
 		</section>
 		<dl class="stats">
@@ -394,11 +401,12 @@ async function metodo(): Promise<string> {
 		<p class="lede">La Lupa no interpreta ni acusa: ordena lo que los propios órganos publican para que se pueda buscar y comparar.</p>
 
 		<h2>De dónde salen los datos</h2>
-		<p>Del conjunto de datos abiertos <em>Licitaciones publicadas en la Plataforma de Contratación del Sector Público</em> (perfiles del contratante alojados en la Plataforma), que el Ministerio de Hacienda publica en ficheros ZIP mensuales con formato ATOM/CODICE. Esta versión usa: ${r.fuentes.map((f) => `<code>${esc(f)}</code>`).join(', ')}. Generada el ${date(r.generado)}.</p>
+		<p>De los tres conjuntos de datos abiertos de contratación que el Ministerio de Hacienda publica en ficheros ZIP con formato ATOM/CODICE: las licitaciones de los perfiles del contratante alojados en la Plataforma de Contratación del Sector Público, las de las plataformas autonómicas que se agregan a ella (Cataluña, País Vasco, Andalucía, Madrid, Galicia, Navarra, La Rioja…) y los contratos menores. Los tres conjuntos no comparten expedientes, así que se suman sin contar nada dos veces. Esta versión usa: ${r.fuentes.map((f) => `<code>${esc(f)}</code>`).join(', ')}. Generada el ${date(r.generado)}.</p>
 
 		<h2>Qué incluye y qué no</h2>
 		<ul>
-			<li>No incluye las licitaciones que las comunidades autónomas publican en sus propias plataformas y que el Ministerio difunde en un conjunto aparte (agregación), ni el conjunto específico de contratos menores.</li>
+			<li>En los expedientes de plataformas autonómicas, el enlace lleva a la ficha en esa plataforma.</li>
+			<li>El porcentaje de adjudicaciones con una sola oferta no cuenta los contratos menores, que se adjudican sin concurrencia por definición.</li>
 			<li>Un mismo expediente se publica muchas veces, una por cada cambio de estado. Se guarda solo la versión más reciente.</li>
 			<li>Una adjudicación es cada resultado con empresa ganadora identificada por NIF. Un expediente con lotes puede tener varias.</li>
 			<li>Las empresas se agrupan por NIF, normalizado (mayúsculas, sin espacios ni guiones). Si una empresa aparece con nombres distintos, se muestra el más frecuente y se avisa.</li>

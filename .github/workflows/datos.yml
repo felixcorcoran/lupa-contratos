@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DESDE: '2025'
+  DESDE: '2026'
 
 jobs:
   build:
@@ -46,7 +46,7 @@ jobs:
         run: python etl/download.py --desde "$DESDE" --dir datos/zip
 
       - name: Generar Parquet
-        run: python etl/build.py datos/zip/*.zip --out web/public/data
+        run: python etl/build.py datos/zip/*/*.zip --out web/public/data
 
       - name: Tamaño de los datos
         run: ls -la web/public/data && cat web/public/data/resumen.json

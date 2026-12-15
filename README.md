@@ -2,7 +2,7 @@
 
 ¿Quién gana los contratos públicos en España? Busca una empresa por su nombre o su CIF, o un órgano de contratación, y mira qué se ha adjudicado, a quién, por cuánto y con cuántas ofertas.
 
-Los datos salen de los expedientes que publica la Plataforma de Contratación del Sector Público, en el [conjunto de datos abiertos del Ministerio de Hacienda](https://www.hacienda.gob.es/es-ES/GobiernoAbierto/Datos%20Abiertos/Paginas/LicitacionesContratante.aspx).
+Los datos salen de los expedientes que publica la Plataforma de Contratación del Sector Público, en los conjuntos de datos abiertos del Ministerio de Hacienda: [licitaciones de la Plataforma](https://www.hacienda.gob.es/es-ES/GobiernoAbierto/Datos%20Abiertos/Paginas/LicitacionesContratante.aspx), [plataformas autonómicas agregadas](https://www.hacienda.gob.es/es-ES/GobiernoAbierto/Datos%20Abiertos/Paginas/LicitacionesAgregacion.aspx) y [contratos menores](https://www.hacienda.gob.es/es-ES/GobiernoAbierto/Datos%20Abiertos/Paginas/ContratosMenores.aspx).
 
 ## Cómo funciona
 
@@ -13,7 +13,7 @@ Hacienda (ZIP ATOM/CODICE) ──▶ GitHub Actions ──▶ Parquet ──▶ 
 
 1. **`etl/download.py`** lee la página oficial y baja los ZIP desde el año indicado: el anual de los años cerrados y los mensuales del año en curso. Los que ya están no se vuelven a bajar, salvo los dos últimos meses, que la Plataforma sigue ampliando.
 2. **`etl/parse.py`** recorre cada ATOM con `iterparse` (memoria constante) y saca un expediente por entrada y un resultado por lote. Solo extrae lo que dice el expediente: si un campo falta, queda vacío.
-3. **`etl/build.py`** deja la versión más reciente de cada expediente, agrupa las empresas por NIF normalizado y escribe los Parquet: `contratos` y `adjudicaciones` completos, `empresas` y `organos` agregados, `destacadas` para la portada, las adjudicaciones partidas en 32 cubos por empresa (`por_empresa/`) y 32 por órgano (`por_organo/`), y un `resumen.json`.
+3. **`etl/build.py`** deja la versión más reciente de cada expediente, agrupa las empresas por NIF normalizado y escribe los Parquet: `contratos` y `adjudicaciones` completos, `empresas` y `organos` agregados, `destacadas` para la portada, las adjudicaciones partidas en 128 cubos por empresa (`por_empresa/`) y 128 por órgano (`por_organo/`), y un `resumen.json`.
 4. **`web/`** es una página estática (Vite + TypeScript, sin framework). DuckDB-WASM baja cada Parquet solo cuando una vista lo pide: la portada, `empresas`, `organos` y `destacadas`; la ficha de una empresa, su cubo (FNV-1a del NIF, el mismo cálculo en Python y en TypeScript); la de un órgano, el suyo. La tabla entera de adjudicaciones solo se baja al buscar por el objeto del contrato. `contratos.parquet` se publica para descargarlo, pero la web no lo usa. Lo que escribe la persona va siempre como parámetro de una consulta preparada, nunca pegado en el SQL.
 
 No hay servidor, ni base de datos, ni registro de búsquedas, ni coste.
@@ -51,6 +51,6 @@ La Action [`datos.yml`](.github/workflows/datos.yml) hace todo lo anterior cada 
 
 ## Alcance
 
-Incluye los perfiles del contratante alojados en la Plataforma. No incluye las licitaciones de las plataformas autonómicas que el Ministerio publica en un conjunto aparte (agregación), ni el conjunto específico de contratos menores. Ampliarlo es añadir esas fuentes a `download.py`: el formato es el mismo.
+Incluye las tres fuentes: Plataforma, plataformas autonómicas agregadas y contratos menores (`download.py --fuentes`). Con el mes de noviembre de 2026 no comparten ningún expediente ni ningún par órgano-expediente. Juntas, ese mes dan 103.008 expedientes y 98.962 adjudicaciones (68 s de ETL; `adjudicaciones.parquet` 6,3 MB, `contratos.parquet` 9,4 MB). El histórico completo (Plataforma desde 2012, agregadas desde 2016, menores desde 2018) no cabe en una búsqueda que baje `adjudicaciones.parquet` entero: por eso `DESDE` es el año en curso hasta partir también la búsqueda.
 
 Datos reutilizados según la Ley 37/2007 de reutilización de la información del sector público. No es una web oficial.

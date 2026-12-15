@@ -34,7 +34,7 @@ LOCAL_HEADER = 0x04034B50
 # La web baja cada Parquet entero, así que las adjudicaciones se parten en
 # cubos por NIF y por órgano: la ficha de una empresa baja solo su cubo.
 # El cubo es FNV-1a de 32 bits sobre UTF-8, igual que en web/src/db.ts.
-BUCKETS = 32
+BUCKETS = 128
 
 
 def bucket(key: str | None) -> int:
@@ -89,6 +89,15 @@ def partial_atom_files(path: Path) -> Iterator[tuple[str, bytes]]:
             yield name, body
 
 
+def source(z: Path) -> str:
+    name = z.name.lower()
+    if "agregadas" in name:
+        return "agregadas"
+    if "menores" in name:
+        return "menores"
+    return "plataforma"
+
+
 def collect(zips: list[Path], tmp: Path) -> tuple[Path, Path, dict]:
     contratos = tmp / "contratos.ndjson"
     resultados = tmp / "resultados.ndjson"
@@ -103,6 +112,7 @@ def collect(zips: list[Path], tmp: Path) -> tuple[Path, Path, dict]:
                     if parsed is None:
                         continue
                     contrato, lotes = parsed
+                    contrato["fuente"] = source(z)
                     stats["entradas"] += 1
                     fc.write(json.dumps(contrato, ensure_ascii=False) + "\n")
                     for lote in lotes:
@@ -118,7 +128,7 @@ CREATE TABLE c_raw AS SELECT * FROM read_json(?, format='newline_delimited', col
     estado: 'VARCHAR', organo: 'VARCHAR', organo_nif: 'VARCHAR', organo_ciudad: 'VARCHAR',
     organo_tipo: 'VARCHAR', jerarquia: 'VARCHAR', objeto: 'VARCHAR', tipo: 'VARCHAR',
     cpv: 'VARCHAR', nuts: 'VARCHAR', presupuesto: 'DOUBLE', valor_estimado: 'DOUBLE',
-    procedimiento: 'VARCHAR', urgencia: 'VARCHAR'});
+    procedimiento: 'VARCHAR', urgencia: 'VARCHAR', fuente: 'VARCHAR'});
 
 CREATE TABLE r_raw AS SELECT * FROM read_json(?, format='newline_delimited', columns={
     entry_id: 'VARCHAR', lote: 'VARCHAR', resultado: 'VARCHAR', fecha: 'VARCHAR',
@@ -138,8 +148,11 @@ SELECT * EXCLUDE (rn) FROM (
 CREATE TABLE adjudicaciones AS
 SELECT
     TRY_CAST(r.fecha AS DATE) AS fecha, c.objeto, c.tipo, c.procedimiento, r.lote,
-    regexp_extract(c.url, 'idEvl=([^&]+)', 1) AS evl,
-    r.adjudicatario, r.adjudicatario_nif, c.organo, r.ofertas, r.importe
+    -- Plataforma y menores: el idEvl. Agregadas: la URL de la plataforma autonómica.
+    coalesce(nullif(regexp_extract(c.url, 'idEvl=([^&]+)', 1), ''),
+             CASE WHEN c.url LIKE 'https://%' THEN c.url END) AS evl,
+    r.adjudicatario, r.adjudicatario_nif, c.organo, r.ofertas, r.importe,
+    c.presupuesto, c.fuente
 FROM r_raw r
 JOIN contratos c ON c.entry_id = r.entry_id AND c.actualizado = r.actualizado
 WHERE r.adjudicatario_nif IS NOT NULL;
@@ -165,7 +178,7 @@ WITH exp AS (
     FROM contratos WHERE organo IS NOT NULL GROUP BY organo
 ), adj AS (
     SELECT organo, count(*) AS adjudicaciones, avg(ofertas) AS ofertas_media,
-        avg(CASE WHEN ofertas = 1 THEN 1.0 WHEN ofertas IS NOT NULL THEN 0 END) AS oferta_unica
+        avg(CASE WHEN fuente = 'menores' THEN NULL WHEN ofertas = 1 THEN 1.0 WHEN ofertas IS NOT NULL THEN 0 END) AS oferta_unica
     FROM adjudicaciones GROUP BY organo
 ), imp AS (
     -- En un acuerdo marco con varias empresas, el órgano suele publicar el
@@ -234,7 +247,7 @@ def main() -> None:
                 (SELECT count(*) FROM organos),
                 (SELECT min(fecha) FROM adjudicaciones WHERE fecha >= DATE '2000-01-01'),
                 (SELECT max(fecha) FROM adjudicaciones WHERE fecha <= current_date),
-                (SELECT avg(CASE WHEN ofertas = 1 THEN 1.0 ELSE 0 END) FROM adjudicaciones WHERE ofertas IS NOT NULL)
+                (SELECT avg(CASE WHEN ofertas = 1 THEN 1.0 ELSE 0 END) FROM adjudicaciones WHERE ofertas IS NOT NULL AND fuente <> 'menores')
             """
         ).fetchone()
         keys = ["contratos", "adjudicaciones", "importe", "empresas", "organos", "desde", "hasta", "oferta_unica"]
