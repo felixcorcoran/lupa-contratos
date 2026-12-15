@@ -169,7 +169,13 @@ let resumen: Promise<Resumen> | null = null;
 const getResumen = (): Promise<Resumen> => (resumen ??= fetch("data/resumen.json").then((r) => r.json() as Promise<Resumen>));
 
 const AWARD_COLS = `strftime(fecha, '%Y-%m-%d') AS fecha, objeto, tipo, procedimiento, lote, evl,
-	adjudicatario, adjudicatario_nif, organo, ofertas, importe`;
+	adjudicatario, adjudicatario_nif, organo, ofertas, importe, fuente`;
+
+/** Baja: cuánto por debajo del presupuesto se adjudicó. Solo expedientes sin
+ * lotes (el presupuesto es del expediente entero) y con importes coherentes. */
+const BAJA = (where: string, table: string) =>
+	`SELECT median(1 - importe / presupuesto) AS baja, count(*) AS n FROM ${table}
+	WHERE ${where} AND coalesce(lote, '') = '' AND presupuesto > 0 AND importe > 0 AND importe <= presupuesto`;
 
 /** Lo que una vista deja por hacer después de pintarse (p. ej. rellenar listas). */
 let afterRender: (() => Promise<void>) | null = null;
@@ -289,7 +295,7 @@ async function empresa(nif: string): Promise<string> {
 	const [E, A] = await Promise.all([tables.empresas(), tables.deEmpresa(nif)]);
 	const [e] = await query(`SELECT *, strftime(primera, '%Y-%m-%d') AS d1, strftime(ultima, '%Y-%m-%d') AS d2 FROM ${E} WHERE nif = ?`, nif);
 	if (!e) return `${header()}<main id="main" class="narrow"><h1 class="page">No está en los datos</h1>${empty(`No hay adjudicaciones a ${nif} en los datos cargados.`)}${searchBox()}</main>`;
-	const [nombres, organos, meses, lista] = await Promise.all([
+	const [nombres, organos, meses, lista, [baja]] = await Promise.all([
 		query(`SELECT adjudicatario AS nombre, count(*) AS n FROM ${A} WHERE adjudicatario_nif = ? GROUP BY 1 ORDER BY 2 DESC`, nif),
 		query(
 			`SELECT organo, count(*) AS n, sum(importe) AS importe,
@@ -303,8 +309,9 @@ async function empresa(nif: string): Promise<string> {
 			nif,
 		),
 		query(`SELECT ${AWARD_COLS} FROM ${A} WHERE adjudicatario_nif = ? ORDER BY fecha DESC NULLS LAST LIMIT 100`, nif),
+		query(BAJA('adjudicatario_nif = ?', A), nif),
 	]);
-	const solo = lista.filter((r) => r.ofertas != null);
+	const solo = lista.filter((r) => r.ofertas != null && r.fuente !== 'menores');
 	const unica = solo.length ? solo.filter((r) => r.ofertas === 1).length / solo.length : null;
 	return `
 	${header()}
@@ -316,7 +323,8 @@ async function empresa(nif: string): Promise<string> {
 			${stat('Importe adjudicado', money(e.importe), 'sin IVA')}
 			${stat('Adjudicaciones', num(e.adjudicaciones), `${date(e.d1)} – ${date(e.d2)}`)}
 			${stat('Órganos distintos', num(e.organos))}
-			${stat('Con una sola oferta', share(unica), solo.length ? `en ${num(solo.length)} con nº de ofertas publicado` : 'no se publicó el nº de ofertas')}
+			${stat('Con una sola oferta', share(unica), solo.length ? `en ${num(solo.length)} con nº de ofertas publicado, sin contar menores` : 'no se publicó el nº de ofertas')}
+			${stat('Baja mediana', share(baja?.n ? baja.baja : null), baja?.n ? `bajo el presupuesto, en ${plural(baja.n, 'expediente', 'expedientes')} sin lotes` : 'sin expedientes comparables')}
 		</dl>
 		${monthlyChart(meses)}
 		<section>
@@ -339,7 +347,7 @@ async function organo(name: string): Promise<string> {
 	const [O, A] = await Promise.all([tables.organos(), tables.deOrgano(name)]);
 	const [o] = await query(`SELECT * FROM ${O} WHERE organo = ?`, name);
 	if (!o) return `${header()}<main id="main" class="narrow"><h1 class="page">No está en los datos</h1>${empty('Ese órgano no aparece en los datos cargados.')}${searchBox()}</main>`;
-	const [proveedores, porProc, lista] = await Promise.all([
+	const [proveedores, porProc, lista, [baja]] = await Promise.all([
 		query(
 			`SELECT adjudicatario_nif AS nif, any_value(adjudicatario) AS nombre, count(*) AS n, sum(importe) AS importe
 			FROM ${A} WHERE organo = ? GROUP BY 1 ORDER BY importe DESC NULLS LAST LIMIT 12`,
@@ -350,6 +358,7 @@ async function organo(name: string): Promise<string> {
 			name,
 		),
 		query(`SELECT ${AWARD_COLS} FROM ${A} WHERE organo = ? ORDER BY fecha DESC NULLS LAST LIMIT 100`, name),
+		query(BAJA('organo = ?', A), name),
 	]);
 	// El peso de cada proveedor, sobre el importe del órgano contado una vez por
 	// expediente y lote (en acuerdos marco cada empresa lleva el total).
@@ -367,6 +376,7 @@ async function organo(name: string): Promise<string> {
 			${stat('Adjudicaciones', num(o.adjudicaciones), `de ${num(o.expedientes)} expedientes`)}
 			${stat('Con una sola oferta', share(o.oferta_unica), 'de las que publican el nº de ofertas')}
 			${stat('Al primer proveedor', share(top?.peso), top ? String(top.nombre) : '')}
+			${stat('Baja mediana', share(baja?.n ? baja.baja : null), baja?.n ? `bajo el presupuesto, en ${plural(baja.n, 'expediente', 'expedientes')} sin lotes` : 'sin expedientes comparables')}
 		</dl>
 		<div class="grid2">
 			<section>
@@ -406,6 +416,7 @@ async function metodo(): Promise<string> {
 		<h2>Qué incluye y qué no</h2>
 		<ul>
 			<li>En los expedientes de plataformas autonómicas, el enlace lleva a la ficha en esa plataforma.</li>
+			<li>La baja mediana compara el importe adjudicado con el presupuesto base de licitación, sin IVA. Solo cuenta expedientes sin lotes (el presupuesto es del expediente entero) y con importe entre cero y el presupuesto.</li>
 			<li>El porcentaje de adjudicaciones con una sola oferta no cuenta los contratos menores, que se adjudican sin concurrencia por definición.</li>
 			<li>Un mismo expediente se publica muchas veces, una por cada cambio de estado. Se guarda solo la versión más reciente.</li>
 			<li>Una adjudicación es cada resultado con empresa ganadora identificada por NIF. Un expediente con lotes puede tener varias.</li>
