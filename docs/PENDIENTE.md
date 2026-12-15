@@ -39,3 +39,12 @@ Textos listos en [`linkedin.md`](linkedin.md). Cambia las cifras marcadas con �
 - Alertas por RSS por empresa u órgano.
 - Versión en inglés.
 - Importes atípicos: en noviembre de 2026, una obra de rehabilitación de Donostiako Etxegintza (fuente agregada) publica 2.357 M€ adjudicados sobre un presupuesto de 2,5 M€, sin fecha. Es la cifra publicada (el Método avisa de que no se corrige nada), pero infla los totales: valorar marcar o excluir de los totales los importes muy por encima del presupuesto.
+
+## Primera ejecución completa (15-12-2026)
+
+La Action ya genera todo: descarga de los 36 ZIP de 2026 de las tres fuentes en 9 min (con caché), ETL en 14 min, web compilada y Parquet completos subidos a la Release `datos`. Solo falla el paso de publicar, con «Creating Pages deployment failed / Not Found», porque Pages aún no está activado (pasos 1 y 2).
+
+- 1.520.326 entradas leídas; 799.745 expedientes, 938.211 adjudicaciones, 173.078 empresas y 15.833 órganos.
+- Con una sola oferta (sin menores): 41 %.
+- `web/public/data`: 280 MB, por debajo del 1 GB de Pages.
+- Release: `adjudicaciones.parquet` 60 MB, `contratos.parquet` 70 MB.
