@@ -24,7 +24,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # La primera descarga es lenta: el máximo de GitHub es 360 min.
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
 
@@ -35,15 +36,23 @@ jobs:
       - run: pip install -r etl/requirements.txt
 
       # Los ZIP ya bajados se guardan entre ejecuciones: solo se bajan los nuevos
-      # y los dos últimos meses, que la Plataforma sigue ampliando.
-      - uses: actions/cache@v4
+      # y los dos últimos meses, que la Plataforma sigue ampliando. Se guardan
+      # aunque la descarga falle o se corte, para que la siguiente siga donde iba.
+      - uses: actions/cache/restore@v4
         with:
           path: datos/zip
           key: zip-${{ github.run_id }}
           restore-keys: zip-
 
       - name: Descargar
+        timeout-minutes: 240
         run: python etl/download.py --desde "$DESDE" --dir datos/zip
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: datos/zip
+          key: zip-${{ github.run_id }}
 
       - name: Generar Parquet
         run: python etl/build.py datos/zip/*/*.zip --out web/public/data
