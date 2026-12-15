@@ -63,8 +63,6 @@ export const tables = {
 	empresas: () => view('empresas', 'empresas.parquet'),
 	organos: () => view('organos', 'organos.parquet'),
 	destacadas: () => view('destacadas', 'destacadas.parquet'),
-	/** Todas: solo para buscar por el objeto del contrato. */
-	adjudicaciones: () => view('adjudicaciones', 'adjudicaciones.parquet'),
 	/** Las adjudicaciones de una empresa: solo baja su cubo. */
 	deEmpresa: (nif: string) => {
 		const b = bucket(nif);

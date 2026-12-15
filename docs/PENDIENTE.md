@@ -10,7 +10,7 @@ El repositorio `felixcorcoran/lupa-contratos` ya existe con todo el código, per
 
 En el repositorio nuevo: **Settings → Pages → Source: GitHub Actions**. Luego **Actions → Datos y publicación → Run workflow**. (La primera ejecución empezó sola al subir el código; su paso de publicar falla mientras Pages no esté activado: es lo esperado.) La primera ejecución baja las tres fuentes (Plataforma, autonómicas agregadas y contratos menores) desde 2026 (variable `DESDE` en `.github/workflows/datos.yml`): tarda bastante más que las siguientes, que solo bajan lo nuevo.
 
-Comprueba en el registro de la Action el tamaño de `web/public/data`: GitHub Pages admite sitios de hasta 1 GB. La portada baja `empresas`, `organos` y `destacadas`; cada ficha, un cubo de `por_empresa/` o `por_organo/`; y la búsqueda por objeto, `adjudicaciones.parquet` entero (ver «Límites conocidos» en el README). Mira en el registro cuánto pesa ese último: con las tres fuentes, cada mes suma unos 6 MB a `adjudicaciones.parquet`, así que el año en curso ronda los 70 MB. Es demasiado para que la búsqueda lo baje entero: si la búsqueda va lenta, se puede quitar `menores` con `--fuentes plataforma,agregadas` en `download.py`, hasta partir también la búsqueda.
+Comprueba en el registro de la Action el tamaño de `web/public/data`: GitHub Pages admite sitios de hasta 1 GB. La portada baja `empresas`, `organos` y `destacadas`; cada ficha, un cubo de `por_empresa/` o `por_organo/`; cada búsqueda, un cubo de `palabras/` por palabra y unos pocos trozos de `filas/`. Con las tres fuentes, cada mes ocupa unos 34 MB, y el año en curso, unos 400 MB. Al empezar 2027, `DESDE: '2026'` sigue sumando meses: antes de que pase de 1 GB, sube `DESDE`. Los Parquet completos van a la Release `datos`, que la Action crea sola (por eso pide `contents: write`).
 
 ## 3. Dominio lupa.felixcorcoran.es (5 min)
 
@@ -34,7 +34,7 @@ Textos listos en [`linkedin.md`](linkedin.md). Cambia las cifras marcadas con �
 
 ## Siguiente tanda (sin empezar)
 
-- Partir la búsqueda por objeto en cubos o índices, para poder publicar el histórico completo (Plataforma desde 2012, agregadas desde 2016, menores desde 2018).
+- Hecho: la búsqueda por objeto ya va con índice de palabras y no baja ninguna tabla entera. Límite que queda: Pages admite 1 GB y cada mes con las tres fuentes ocupa unos 34 MB, así que la web cabe para unos dos años; el histórico completo solo cabe en las descargas de la Release `datos`.
 - Red empresa–órgano (grafo).
 - Alertas por RSS por empresa u órgano.
 - Versión en inglés.

@@ -112,5 +112,19 @@ class ZipTest(unittest.TestCase):
             self.assertEqual(got[0][1], FEED)
 
 
+class PalabrasTest(unittest.TestCase):
+    def test_normaliza(self):
+        from build import palabras, bucket
+
+        # Mismo resultado que palabras() en web/src/search.ts.
+        self.assertEqual(
+            palabras("Limpieza VIARIA del Área de Málaga, año 2026 (lote 1) limpieza"),
+            ["limpieza", "viaria", "area", "malaga", "ano", "2026", "lote"],
+        )
+        self.assertEqual(palabras(None), [])
+        # FNV-1a, igual que bucket() en web/src/db.ts.
+        self.assertEqual(bucket("limpieza"), 80)
+
+
 if __name__ == "__main__":
     unittest.main()

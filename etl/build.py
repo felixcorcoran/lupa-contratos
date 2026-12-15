@@ -15,10 +15,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import io
+import gzip
 import json
+import re
 import struct
 import sys
 import tempfile
+import unicodedata
 import zipfile
 import zlib
 from collections.abc import Iterator
@@ -43,6 +46,69 @@ def bucket(key: str | None) -> int:
         h ^= byte
         h = (h * 0x01000193) & 0xFFFFFFFF
     return h % BUCKETS
+
+
+# Índice de palabras del objeto, para buscar sin bajar todas las adjudicaciones.
+# Igual que palabras() y STOP en web/src/search.ts.
+STOP = frozenset(
+    "del las los para por con una uno sus que como sin entre sobre the and".split()
+)
+# Las adjudicaciones se numeran por importe (0 = la mayor) y se guardan en trozos
+# JSON de FILAS_POR_TROZO; cada cubo de palabras lleva, por palabra, la lista
+# completa de números. La web cruza las listas y baja solo los trozos que enseña.
+FILAS_POR_TROZO = 100
+
+
+def palabras(text: str | None) -> list[str]:
+    plain = "".join(c for c in unicodedata.normalize("NFD", (text or "").lower()) if unicodedata.category(c) != "Mn")
+    seen: dict[str, None] = {}
+    for w in re.findall(r"[a-z0-9]+", plain):
+        if len(w) >= 3 and w not in STOP:
+            seen[w] = None
+    return list(seen)
+
+
+def write_gz(path: Path, value: object) -> None:
+    """GitHub Pages no sirve .gz como Content-Encoding: la web los descomprime
+    con DecompressionStream. Así el sitio ocupa lo mismo que se transfiere."""
+    path.write_bytes(gzip.compress(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9, mtime=0))
+
+
+def write_search(db: duckdb.DuckDBPyConnection, out: Path) -> None:
+    db.create_function("palabras", palabras, ["VARCHAR"], "VARCHAR[]")
+    db.execute(
+        """CREATE TABLE num AS SELECT
+            (row_number() OVER (ORDER BY importe DESC NULLS LAST, fecha DESC NULLS LAST, evl, lote, adjudicatario_nif) - 1)::BIGINT AS id,
+            strftime(fecha, '%Y-%m-%d') AS fecha, objeto, tipo, procedimiento, lote, evl,
+            adjudicatario, adjudicatario_nif, organo, ofertas, importe, fuente
+        FROM adjudicaciones"""
+    )
+    filas = out / "filas"
+    filas.mkdir(exist_ok=True)
+    cur = db.execute("SELECT * FROM num ORDER BY id")
+    cols = [d[0] for d in cur.description]
+    trozo: list[dict] = []
+    while batch := cur.fetchmany(FILAS_POR_TROZO):
+        for row in batch:
+            trozo.append(dict(zip(cols[1:], row[1:])))
+            if len(trozo) == FILAS_POR_TROZO:
+                write_gz(filas / f"{row[0] // FILAS_POR_TROZO}.json.gz", trozo)
+                trozo = []
+    if trozo:
+        last = db.execute("SELECT max(id) FROM num").fetchone()[0]
+        write_gz(filas / f"{last // FILAS_POR_TROZO}.json.gz", trozo)
+
+    db.execute(
+        """CREATE TABLE pal AS
+        SELECT palabra, list(id ORDER BY id) AS ids, bucket(palabra) AS bp
+        FROM (SELECT DISTINCT id, unnest(palabras(objeto)) AS palabra FROM num)
+        GROUP BY palabra"""
+    )
+    folder = out / "palabras"
+    folder.mkdir(exist_ok=True)
+    for i in range(BUCKETS):
+        (doc,) = db.execute("SELECT coalesce(json_group_object(palabra, ids), '{}') FROM pal WHERE bp = ?", [i]).fetchone()
+        (folder / f"{i}.json.gz").write_bytes(gzip.compress(doc.encode("utf-8"), 9, mtime=0))
 
 
 def atom_files(path: Path) -> Iterator[tuple[str, bytes]]:
@@ -197,8 +263,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("zips", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, required=True)
+    # Expedientes y adjudicaciones completos: la web no los usa y pesan mucho,
+    # así que van aparte (la Action los sube como Release, no a Pages).
+    ap.add_argument("--descargas", type=Path, default=Path("datos/descargas"))
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    args.descargas.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as t:
         cpath, rpath, stats = collect(sorted(args.zips), Path(t))
@@ -213,7 +283,7 @@ def main() -> None:
             ("empresas", "importe DESC NULLS LAST"),
             ("organos", "importe DESC NULLS LAST"),
         ]:
-            target = args.out / f"{table}.parquet"
+            target = (args.descargas if table in ("contratos", "adjudicaciones") else args.out) / f"{table}.parquet"
             db.execute(
                 f"COPY (SELECT * FROM {table} ORDER BY {order}) TO '{target}' "
                 "(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 50000)"
@@ -230,6 +300,9 @@ def main() -> None:
                     f"COPY (SELECT * EXCLUDE (be, bo) FROM adj_b WHERE {col} = {i} ORDER BY fecha DESC) "
                     f"TO '{folder / f'{i}.parquet'}' (FORMAT parquet, COMPRESSION zstd)"
                 )
+
+        # Búsqueda por el objeto: filas numeradas en trozos + índice de palabras.
+        write_search(db, args.out)
 
         # Lo que enseña la portada: las mayores del último mes con datos.
         db.execute(

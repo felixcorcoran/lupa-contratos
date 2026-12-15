@@ -4,6 +4,7 @@ import '@fontsource-variable/archivo';
 import '@fontsource/jetbrains-mono/400.css';
 import './style.css';
 
+import { porObjeto } from './search';
 import { connect, query, tables, type Row } from './db';
 import { code, ESTADO, PROCEDIMIENTO, TIPO } from './codes';
 
@@ -262,15 +263,15 @@ async function search(q: string): Promise<string> {
 	}
 	const like = `%${term}%`;
 	const nif = term.toUpperCase().replace(/[^A-Z0-9]/g, '');
-	const [E, O, A] = await Promise.all([tables.empresas(), tables.organos(), tables.adjudicaciones()]);
-	const [empresas, organos, contratos] = await Promise.all([
+	const [E, O] = await Promise.all([tables.empresas(), tables.organos()]);
+	const [empresas, organos, hits] = await Promise.all([
 		query(
 			`SELECT nif, nombre, adjudicaciones, importe FROM ${E}
 			WHERE nif = ? OR nombre ILIKE ? ORDER BY (nif = ?) DESC, importe DESC NULLS LAST LIMIT 20`,
 			nif, like, nif,
 		),
 		query(`SELECT organo, adjudicaciones, importe FROM ${O} WHERE organo ILIKE ? ORDER BY importe DESC NULLS LAST LIMIT 20`, like),
-		query(`SELECT ${AWARD_COLS} FROM ${A} WHERE objeto ILIKE ? ORDER BY fecha DESC LIMIT 30`, like),
+		porObjeto(term, 30),
 	]);
 	const list = (rows: Row[], fn: (r: Row) => string) =>
 		rows.length ? `<ul class="hits">${rows.map(fn).join('')}</ul>` : empty('Nada con ese texto.');
@@ -287,7 +288,15 @@ async function search(q: string): Promise<string> {
 				${list(organos, (o) => `<li><a href="${organoHref(o.organo)}">${esc(o.organo)}</a><span class="meta">${plural(o.adjudicaciones, 'adjudicación', 'adjudicaciones')}</span><span class="val">${money(o.importe)}</span></li>`)}
 			</section>
 		</div>
-		<section><h2>Contratos que lo mencionan <span class="count">${contratos.length}${contratos.length === 30 ? '+' : ''}</span></h2>${awardsTable(contratos)}</section>
+		<section><h2>Contratos que lo mencionan <span class="count">${num(hits.total)}</span></h2>
+			${
+				!hits.palabras.length
+					? empty('Para buscar en el objeto del contrato, escribe palabras de tres letras o más.')
+					: hits.total
+						? `${hits.total > hits.filas.length ? `<p class="note">Las ${num(hits.filas.length)} de mayor importe de ${plural(hits.total, 'adjudicación', 'adjudicaciones')} cuyo objeto tiene ${hits.palabras.length > 1 ? 'todas estas palabras' : 'esta palabra'}: ${hits.palabras.map((w) => `«${esc(w)}»`).join(', ')}.</p>` : ''}${awardsTable(hits.filas)}`
+						: empty(`Ningún objeto de contrato tiene ${hits.palabras.length > 1 ? 'todas estas palabras' : 'esa palabra'}: ${hits.palabras.map((w) => `«${w}»`).join(', ')}.`)
+			}
+		</section>
 	</main>`;
 }
 
@@ -416,6 +425,7 @@ async function metodo(): Promise<string> {
 		<h2>Qué incluye y qué no</h2>
 		<ul>
 			<li>En los expedientes de plataformas autonómicas, el enlace lleva a la ficha en esa plataforma.</li>
+			<li>La búsqueda en el objeto del contrato busca palabras enteras de tres letras o más, sin distinguir mayúsculas ni tildes, y muestra primero las de mayor importe. El número junto al título cuenta todas las que tienen todas las palabras.</li>
 			<li>La baja mediana compara el importe adjudicado con el presupuesto base de licitación, sin IVA. Solo cuenta expedientes sin lotes (el presupuesto es del expediente entero) y con importe entre cero y el presupuesto.</li>
 			<li>El porcentaje de adjudicaciones con una sola oferta no cuenta los contratos menores, que se adjudican sin concurrencia por definición.</li>
 			<li>Un mismo expediente se publica muchas veces, una por cada cambio de estado. Se guarda solo la versión más reciente.</li>
@@ -430,7 +440,7 @@ async function metodo(): Promise<string> {
 		<p>Es el porcentaje de adjudicaciones en las que el órgano declaró haber recibido una única oferta, sobre las que publican ese dato. Hay motivos legítimos (mercados con pocos proveedores, prórrogas, exclusividad técnica), así que es una señal para revisar el expediente, no una conclusión.</p>
 
 		<h2>Descargar los datos</h2>
-		<p>Los mismos ficheros que consulta esta página, en Parquet: <a href="data/contratos.parquet" download>expedientes</a> (la última versión de cada uno), <a href="data/adjudicaciones.parquet" download>adjudicaciones</a>, <a href="data/empresas.parquet" download>empresas</a> y <a href="data/organos.parquet" download>órganos</a>, y el <a href="data/resumen.json">resumen</a>. Se abren con DuckDB, Python o cualquier herramienta que lea Parquet.</p>
+		<p>En Parquet: <a href="https://github.com/felixcorcoran/lupa-contratos/releases/download/datos/contratos.parquet">expedientes</a> (la última versión de cada uno) y <a href="https://github.com/felixcorcoran/lupa-contratos/releases/download/datos/adjudicaciones.parquet">adjudicaciones</a> completos, que se actualizan cada noche en GitHub; y los que consulta esta página, <a href="data/empresas.parquet" download>empresas</a> y <a href="data/organos.parquet" download>órganos</a>, y el <a href="data/resumen.json">resumen</a>. Se abren con DuckDB, Python o cualquier herramienta que lea Parquet.</p>
 
 		<h2>Cómo funciona</h2>
 		<p>Una tarea programada en GitHub Actions descarga los ZIP, extrae cada expediente y lo guarda en ficheros Parquet. Esta página los consulta desde tu navegador con DuckDB compilado a WebAssembly, que se descargan una vez al entrar; a partir de ahí, cada búsqueda se resuelve en tu propio navegador. No hay servidor ni base de datos ni registro de lo que buscas, y no cuesta nada mantenerla.</p>
