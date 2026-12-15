@@ -19,6 +19,7 @@ import shutil
 import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 BASE = "https://www.hacienda.gob.es/es-ES/GobiernoAbierto/Datos%20Abiertos/Paginas/"
@@ -29,6 +30,7 @@ SOURCES = [
     ("agregadas", BASE + "LicitacionesAgregacion.aspx", "PlataformasAgregadasSinMenores"),
     ("menores", BASE + "ContratosMenores.aspx", "contratosMenoresPerfilesContratantes"),
 ]
+PARALLEL = 6
 UA = {"User-Agent": "lupa-contratos (datos abiertos)"}
 
 
@@ -45,7 +47,7 @@ def get(url: str, dest: Path | None = None, tries: int = 4) -> bytes | None:
                 return None
         except OSError as err:
             wait = 5 * 2**attempt
-            print(f"  fallo ({err}); reintento en {wait} s", file=sys.stderr)
+            print(f"  fallo en {Path(url).name} ({err}); reintento en {wait} s", file=sys.stderr, flush=True)
             time.sleep(wait)
     raise SystemExit(f"No se pudo descargar {url}")
 
@@ -81,14 +83,35 @@ def download(page: str, link: re.Pattern, desde: int, folder: Path) -> None:
             continue
         wanted.append((url, year, month))
 
+    todo = []
     for url, year, month in wanted:
         dest = folder / Path(url).name
         fresh = month is not None and (year, int(month)) in recent
         if dest.exists() and not fresh:
-            print(f"ya está: {dest.name}")
+            print(f"ya está: {dest.name}", flush=True)
             continue
-        print(f"bajando: {dest.name}")
+        todo.append((url, dest))
+
+    # Varios a la vez: el servidor de la Plataforma es lento por conexión. Si uno
+    # falla, los demás siguen (y quedan en caché); el error se da al final.
+    def one(item: tuple[str, Path]) -> str:
+        url, dest = item
+        started = time.monotonic()
         get(url, dest)
+        mb = dest.stat().st_size / 1e6
+        return f"bajado: {dest.name} ({mb:.0f} MB en {time.monotonic() - started:.0f} s)"
+
+    failed = []
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        futures = {pool.submit(one, item): item for item in todo}
+        for future in as_completed(futures):
+            try:
+                print(future.result(), flush=True)
+            except BaseException as err:  # get() termina con SystemExit
+                failed.append(futures[future][1].name)
+                print(f"error: {err}", file=sys.stderr, flush=True)
+    if failed:
+        raise SystemExit(f"No se bajaron: {', '.join(failed)}")
     print(f"{len(wanted)} ficheros en {folder}")
 
 
