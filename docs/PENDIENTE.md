@@ -38,4 +38,4 @@ Textos listos en [`linkedin.md`](linkedin.md). Cambia las cifras marcadas con �
 - Red empresa–órgano (grafo).
 - Alertas por RSS por empresa u órgano.
 - Versión en inglés.
-- Revisar empresas con importes atípicos de las plataformas autonómicas: una ficha de prueba mostró 2,4 mil M€ con 2 adjudicaciones sin fecha.
+- Importes atípicos: en noviembre de 2026, una obra de rehabilitación de Donostiako Etxegintza (fuente agregada) publica 2.357 M€ adjudicados sobre un presupuesto de 2,5 M€, sin fecha. Es la cifra publicada (el Método avisa de que no se corrige nada), pero infla los totales: valorar marcar o excluir de los totales los importes muy por encima del presupuesto.
