@@ -1,0 +1,250 @@
+"""Convierte los ZIP mensuales de la Plataforma de Contratación en ficheros
+Parquet que la web consulta desde el navegador con DuckDB-WASM.
+
+Uso:
+    python etl/build.py datos/zip/*.zip --out web/public/data
+
+- Cada expediente aparece muchas veces (una por cada cambio de estado). Se
+  queda la versión con la fecha de actualización más reciente.
+- Un ZIP cortado a medias se lee hasta donde llegue: los ficheros completos
+  se procesan y el resto se ignora, sin romper la ejecución.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import io
+import json
+import struct
+import sys
+import tempfile
+import zipfile
+import zlib
+from collections.abc import Iterator
+from pathlib import Path
+
+import duckdb
+
+sys.path.insert(0, str(Path(__file__).parent))
+from parse import entries, parse_entry  # noqa: E402
+
+LOCAL_HEADER = 0x04034B50
+
+# La web baja cada Parquet entero, así que las adjudicaciones se parten en
+# cubos por NIF y por órgano: la ficha de una empresa baja solo su cubo.
+# El cubo es FNV-1a de 32 bits sobre UTF-8, igual que en web/src/db.ts.
+BUCKETS = 32
+
+
+def bucket(key: str | None) -> int:
+    h = 0x811C9DC5
+    for byte in (key or "").encode("utf-8"):
+        h ^= byte
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    return h % BUCKETS
+
+
+def atom_files(path: Path) -> Iterator[tuple[str, bytes]]:
+    """Cada ATOM del ZIP, de uno en uno: nunca el ZIP entero en memoria (los
+    anuales pesan varios GB). Si el ZIP está cortado, lo lee a mano."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                if info.filename.endswith(".atom"):
+                    yield info.filename, z.read(info)
+        return
+    except zipfile.BadZipFile:
+        print(f"  {path.name}: ZIP incompleto, se leen los ficheros enteros que haya", file=sys.stderr)
+        yield from partial_atom_files(path)
+
+
+def partial_atom_files(path: Path) -> Iterator[tuple[str, bytes]]:
+    """Recorre las cabeceras locales del ZIP en orden, sin necesitar el índice
+    final: así también vale para un ZIP que se descargó a medias."""
+    data = path.read_bytes()
+    pos = 0
+    while pos + 30 <= len(data):
+        sig, _, flag, method, _, _, _, csize, _, nlen, elen = struct.unpack_from("<IHHHHHIIIHH", data, pos)
+        if sig != LOCAL_HEADER:
+            break
+        name = data[pos + 30 : pos + 30 + nlen].decode("utf-8", "replace")
+        start = pos + 30 + nlen + elen
+        if flag & 0x08:
+            # Tamaño al final (descriptor de datos): se descomprime hasta el fin del flujo.
+            d = zlib.decompressobj(-15)
+            body = d.decompress(data[start:])
+            if not d.eof:
+                return
+            end = len(data) - len(d.unused_data)
+            pos = end + (16 if data[end : end + 4] == b"PK\x07\x08" else 12)
+        else:
+            end = start + csize
+            if end > len(data):
+                return  # fichero cortado: se para aquí
+            raw = data[start:end]
+            body = zlib.decompress(raw, -15) if method == 8 else raw
+            pos = end
+        if name.endswith(".atom"):
+            yield name, body
+
+
+def collect(zips: list[Path], tmp: Path) -> tuple[Path, Path, dict]:
+    contratos = tmp / "contratos.ndjson"
+    resultados = tmp / "resultados.ndjson"
+    stats = {"ficheros_zip": 0, "ficheros_atom": 0, "entradas": 0}
+    with contratos.open("w", encoding="utf-8") as fc, resultados.open("w", encoding="utf-8") as fr:
+        for z in zips:
+            stats["ficheros_zip"] += 1
+            for name, body in atom_files(z):
+                stats["ficheros_atom"] += 1
+                for entry in entries(io.BytesIO(body)):
+                    parsed = parse_entry(entry)
+                    if parsed is None:
+                        continue
+                    contrato, lotes = parsed
+                    stats["entradas"] += 1
+                    fc.write(json.dumps(contrato, ensure_ascii=False) + "\n")
+                    for lote in lotes:
+                        lote["actualizado"] = contrato["actualizado"]
+                        fr.write(json.dumps(lote, ensure_ascii=False) + "\n")
+            print(f"  {z.name}: {stats['entradas']} entradas acumuladas", file=sys.stderr)
+    return contratos, resultados, stats
+
+
+SQL = """
+CREATE TABLE c_raw AS SELECT * FROM read_json(?, format='newline_delimited', columns={
+    entry_id: 'VARCHAR', url: 'VARCHAR', actualizado: 'VARCHAR', expediente: 'VARCHAR',
+    estado: 'VARCHAR', organo: 'VARCHAR', organo_nif: 'VARCHAR', organo_ciudad: 'VARCHAR',
+    organo_tipo: 'VARCHAR', jerarquia: 'VARCHAR', objeto: 'VARCHAR', tipo: 'VARCHAR',
+    cpv: 'VARCHAR', nuts: 'VARCHAR', presupuesto: 'DOUBLE', valor_estimado: 'DOUBLE',
+    procedimiento: 'VARCHAR', urgencia: 'VARCHAR'});
+
+CREATE TABLE r_raw AS SELECT * FROM read_json(?, format='newline_delimited', columns={
+    entry_id: 'VARCHAR', lote: 'VARCHAR', resultado: 'VARCHAR', fecha: 'VARCHAR',
+    ofertas: 'INTEGER', oferta_min: 'DOUBLE', oferta_max: 'DOUBLE', pyme: 'VARCHAR',
+    adjudicatario: 'VARCHAR', adjudicatario_nif: 'VARCHAR', importe: 'DOUBLE',
+    importe_iva: 'DOUBLE', actualizado: 'VARCHAR'});
+
+-- Una fila por expediente: la versión más reciente.
+CREATE TABLE contratos AS
+SELECT * EXCLUDE (rn) FROM (
+    SELECT *, row_number() OVER (PARTITION BY entry_id ORDER BY actualizado DESC) AS rn FROM c_raw
+) WHERE rn = 1;
+
+-- Los resultados de esa misma versión, solo los que tienen adjudicatario.
+-- Es la tabla que la web descarga entera: solo lleva las columnas que usa, y
+-- del enlace oficial solo el identificador (idEvl); la web rehace la URL.
+CREATE TABLE adjudicaciones AS
+SELECT
+    TRY_CAST(r.fecha AS DATE) AS fecha, c.objeto, c.tipo, c.procedimiento, r.lote,
+    regexp_extract(c.url, 'idEvl=([^&]+)', 1) AS evl,
+    r.adjudicatario, r.adjudicatario_nif, c.organo, r.ofertas, r.importe
+FROM r_raw r
+JOIN contratos c ON c.entry_id = r.entry_id AND c.actualizado = r.actualizado
+WHERE r.adjudicatario_nif IS NOT NULL;
+
+-- Empresas por NIF: el nombre que más se repite y cuántas variantes tiene.
+CREATE TABLE empresas AS
+WITH nombres AS (
+    SELECT adjudicatario_nif AS nif, adjudicatario AS nombre, count(*) AS n
+    FROM adjudicaciones GROUP BY ALL
+), principal AS (
+    SELECT nif, arg_max(nombre, n) AS nombre, count(*) AS variantes FROM nombres GROUP BY nif
+)
+SELECT
+    a.adjudicatario_nif AS nif, any_value(p.nombre) AS nombre, any_value(p.variantes) AS variantes,
+    count(*) AS adjudicaciones, sum(a.importe) AS importe, count(DISTINCT a.organo) AS organos,
+    avg(a.ofertas) AS ofertas_media, min(a.fecha) AS primera, max(a.fecha) AS ultima
+FROM adjudicaciones a JOIN principal p ON p.nif = a.adjudicatario_nif
+GROUP BY a.adjudicatario_nif;
+
+CREATE TABLE organos AS
+WITH exp AS (
+    SELECT organo, any_value(organo_nif) AS nif, any_value(jerarquia) AS jerarquia, count(*) AS expedientes
+    FROM contratos WHERE organo IS NOT NULL GROUP BY organo
+), adj AS (
+    SELECT organo, count(*) AS adjudicaciones, avg(ofertas) AS ofertas_media,
+        avg(CASE WHEN ofertas = 1 THEN 1.0 WHEN ofertas IS NOT NULL THEN 0 END) AS oferta_unica
+    FROM adjudicaciones GROUP BY organo
+), imp AS (
+    -- En un acuerdo marco con varias empresas, el órgano suele publicar el
+    -- mismo importe total para cada una: se cuenta una vez por expediente y lote.
+    SELECT organo, sum(importe) AS importe FROM (
+        SELECT DISTINCT organo, evl, lote, importe FROM adjudicaciones
+    ) GROUP BY organo
+)
+SELECT e.organo, e.nif, e.jerarquia, e.expedientes,
+    coalesce(a.adjudicaciones, 0) AS adjudicaciones, i.importe, a.ofertas_media, a.oferta_unica
+FROM exp e LEFT JOIN adj a USING (organo) LEFT JOIN imp i USING (organo)
+"""
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("zips", nargs="+", type=Path)
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as t:
+        cpath, rpath, stats = collect(sorted(args.zips), Path(t))
+        db = duckdb.connect()
+        for statement in [s for s in SQL.split(";\n") if s.strip()]:
+            params = [str(cpath)] if "c_raw AS" in statement else [str(rpath)] if "r_raw AS" in statement else None
+            db.execute(statement, params)
+
+        for table, order in [
+            ("contratos", "actualizado DESC"),
+            ("adjudicaciones", "fecha DESC"),
+            ("empresas", "importe DESC NULLS LAST"),
+            ("organos", "importe DESC NULLS LAST"),
+        ]:
+            target = args.out / f"{table}.parquet"
+            db.execute(
+                f"COPY (SELECT * FROM {table} ORDER BY {order}) TO '{target}' "
+                "(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 50000)"
+            )
+
+        # Cubos para las fichas de empresa y de órgano.
+        db.create_function("bucket", bucket, ["VARCHAR"], "INTEGER")
+        db.execute("CREATE TABLE adj_b AS SELECT *, bucket(adjudicatario_nif) AS be, bucket(organo) AS bo FROM adjudicaciones")
+        for kind, col in (("empresa", "be"), ("organo", "bo")):
+            folder = args.out / f"por_{kind}"
+            folder.mkdir(exist_ok=True)
+            for i in range(BUCKETS):
+                db.execute(
+                    f"COPY (SELECT * EXCLUDE (be, bo) FROM adj_b WHERE {col} = {i} ORDER BY fecha DESC) "
+                    f"TO '{folder / f'{i}.parquet'}' (FORMAT parquet, COMPRESSION zstd)"
+                )
+
+        # Lo que enseña la portada: las mayores del último mes con datos.
+        db.execute(
+            f"""COPY (SELECT * FROM adjudicaciones
+                WHERE fecha <= current_date AND fecha >= (SELECT max(fecha) FROM adjudicaciones WHERE fecha <= current_date) - INTERVAL 30 DAY
+                ORDER BY importe DESC NULLS LAST LIMIT 10) TO '{args.out / "destacadas.parquet"}' (FORMAT parquet)"""
+        )
+
+        resumen = db.execute(
+            """SELECT
+                (SELECT count(*) FROM contratos),
+                (SELECT count(*) FROM adjudicaciones),
+                (SELECT sum(importe) FROM (SELECT DISTINCT evl, lote, importe FROM adjudicaciones)),
+                (SELECT count(*) FROM empresas),
+                (SELECT count(*) FROM organos),
+                (SELECT min(fecha) FROM adjudicaciones WHERE fecha >= DATE '2000-01-01'),
+                (SELECT max(fecha) FROM adjudicaciones WHERE fecha <= current_date),
+                (SELECT avg(CASE WHEN ofertas = 1 THEN 1.0 ELSE 0 END) FROM adjudicaciones WHERE ofertas IS NOT NULL)
+            """
+        ).fetchone()
+        keys = ["contratos", "adjudicaciones", "importe", "empresas", "organos", "desde", "hasta", "oferta_unica"]
+        out = {k: (v.isoformat() if isinstance(v, dt.date) else v) for k, v in zip(keys, resumen)}
+        out["generado"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        out["fuentes"] = [z.name for z in sorted(args.zips)]
+        out.update(stats)
+        (args.out / "resumen.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

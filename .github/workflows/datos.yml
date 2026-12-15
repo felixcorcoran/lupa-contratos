@@ -1,0 +1,81 @@
+name: Datos y publicación
+
+# Cada noche: baja los ZIP nuevos de la Plataforma, rehace los Parquet,
+# compila la web y la publica en GitHub Pages. Todo con el plan gratuito.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  DESDE: '2025'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - run: pip install -r etl/requirements.txt
+
+      # Los ZIP ya bajados se guardan entre ejecuciones: solo se bajan los nuevos
+      # y los dos últimos meses, que la Plataforma sigue ampliando.
+      - uses: actions/cache@v4
+        with:
+          path: datos/zip
+          key: zip-${{ github.run_id }}
+          restore-keys: zip-
+
+      - name: Descargar
+        run: python etl/download.py --desde "$DESDE" --dir datos/zip
+
+      - name: Generar Parquet
+        run: python etl/build.py datos/zip/*.zip --out web/public/data
+
+      - name: Tamaño de los datos
+        run: ls -la web/public/data && cat web/public/data/resumen.json
+
+      - name: Pruebas del parser
+        run: python -m unittest discover -s etl -p 'test_*.py'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Compilar la web
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
