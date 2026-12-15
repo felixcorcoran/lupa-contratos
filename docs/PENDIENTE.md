@@ -2,27 +2,13 @@
 
 Todo el código está hecho y probado con datos reales (un mes de la Plataforma). Estos pasos necesitan tu cuenta.
 
-## 1. Repositorio propio (5 min)
+## 1. Hacer público el repositorio (1 min)
 
-La Lupa está dentro del repositorio del portfolio, en `lupa-contratos/`, porque desde esta sesión solo podía escribir ahí. Para sacarla a su repositorio:
-
-```bash
-gh repo create felixcorcoran/lupa-contratos --public
-```
-
-```bash
-git clone https://github.com/felixcorcoran/Portfolio.git /tmp/portfolio && cd /tmp/portfolio && git checkout claude/pensive-shannon-9qq93z
-```
-
-```bash
-cp -r /tmp/portfolio/lupa-contratos ~/lupa-contratos && cd ~/lupa-contratos && git init -b main && git add . && git commit -m "Lupa de contratos" && git remote add origin https://github.com/felixcorcoran/lupa-contratos.git && git push -u origin main
-```
-
-Después, en el portfolio, borra la carpeta `lupa-contratos/` antes de fusionar (o pídemelo).
+El repositorio `felixcorcoran/lupa-contratos` ya existe con todo el código, pero se creó **privado** (desde la sesión de Claude solo se pueden crear privados). GitHub Pages gratis solo funciona con repositorios públicos, y el portfolio enlaza al código. En **Settings → General → Danger Zone → Change visibility → Public**.
 
 ## 2. Publicar en GitHub Pages (2 min)
 
-En el repositorio nuevo: **Settings → Pages → Source: GitHub Actions**. Luego **Actions → Datos y publicación → Run workflow**. La primera ejecución baja todo desde 2025 (variable `DESDE` en `.github/workflows/datos.yml`): tarda bastante más que las siguientes, que solo bajan lo nuevo.
+En el repositorio nuevo: **Settings → Pages → Source: GitHub Actions**. Luego **Actions → Datos y publicación → Run workflow**. (La primera ejecución empezó sola al subir el código; su paso de publicar falla mientras Pages no esté activado: es lo esperado.) La primera ejecución baja todo desde 2025 (variable `DESDE` en `.github/workflows/datos.yml`): tarda bastante más que las siguientes, que solo bajan lo nuevo.
 
 Comprueba en el registro de la Action el tamaño de `web/public/data`: GitHub Pages admite sitios de hasta 1 GB. La portada baja `empresas`, `organos` y `destacadas`; cada ficha, un cubo de `por_empresa/` o `por_organo/`; y la búsqueda por objeto, `adjudicaciones.parquet` entero (ver «Límites conocidos» en el README). Mira en el registro cuánto pesa ese último: si pasa de unos 20 MB, sube `DESDE` al año en curso.
 
