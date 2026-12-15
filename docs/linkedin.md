@@ -53,7 +53,7 @@ Code: github.com/felixcorcoran/lupa-contratos
 **Nombre:** Lupa de contratos
 
 **Descripción (ES):**
-Web pública para consultar la contratación pública en España: buscas una empresa por nombre o CIF, o un órgano de contratación, y ves qué se ha adjudicado, a quién, por cuánto, con qué procedimiento y cuántas ofertas hubo. Un ETL en Python, programado en GitHub Actions, convierte cada noche los datos abiertos de la Plataforma de Contratación del Sector Público (ATOM/CODICE) a Parquet. La web consulta esos ficheros desde el navegador con DuckDB-WASM, sin servidor ni base de datos, con coste cero.
+Web pública para consultar la contratación pública en España: buscas una empresa por nombre o CIF, o un órgano de contratación, y ves qué se ha adjudicado, a quién, por cuánto, con qué procedimiento y cuántas ofertas hubo. Un ETL en Python, programado en GitHub Actions, convierte cada noche los datos abiertos de contratación del Ministerio de Hacienda (Plataforma de Contratación del Sector Público, plataformas autonómicas agregadas y contratos menores; ATOM/CODICE) a Parquet. La web consulta esos ficheros desde el navegador con DuckDB-WASM, sin servidor ni base de datos, con coste cero.
 
 **Description (EN):**
 Public website to explore public procurement in Spain: search a company by name or tax ID, or a public body, and see what was awarded, to whom, for how much, through which procedure and with how many bids. A Python ETL scheduled on GitHub Actions turns the Public Sector Procurement Platform’s open data (ATOM/CODICE) into Parquet every night. The site queries those files in the browser with DuckDB-WASM, with no server or database and zero running cost.

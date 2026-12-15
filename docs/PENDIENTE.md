@@ -8,9 +8,9 @@ El repositorio `felixcorcoran/lupa-contratos` ya existe con todo el código, per
 
 ## 2. Publicar en GitHub Pages (2 min)
 
-En el repositorio nuevo: **Settings → Pages → Source: GitHub Actions**. Luego **Actions → Datos y publicación → Run workflow**. (La primera ejecución empezó sola al subir el código; su paso de publicar falla mientras Pages no esté activado: es lo esperado.) La primera ejecución baja todo desde 2025 (variable `DESDE` en `.github/workflows/datos.yml`): tarda bastante más que las siguientes, que solo bajan lo nuevo.
+En el repositorio nuevo: **Settings → Pages → Source: GitHub Actions**. Luego **Actions → Datos y publicación → Run workflow**. (La primera ejecución empezó sola al subir el código; su paso de publicar falla mientras Pages no esté activado: es lo esperado.) La primera ejecución baja las tres fuentes (Plataforma, autonómicas agregadas y contratos menores) desde 2026 (variable `DESDE` en `.github/workflows/datos.yml`): tarda bastante más que las siguientes, que solo bajan lo nuevo.
 
-Comprueba en el registro de la Action el tamaño de `web/public/data`: GitHub Pages admite sitios de hasta 1 GB. La portada baja `empresas`, `organos` y `destacadas`; cada ficha, un cubo de `por_empresa/` o `por_organo/`; y la búsqueda por objeto, `adjudicaciones.parquet` entero (ver «Límites conocidos» en el README). Mira en el registro cuánto pesa ese último: si pasa de unos 20 MB, sube `DESDE` al año en curso.
+Comprueba en el registro de la Action el tamaño de `web/public/data`: GitHub Pages admite sitios de hasta 1 GB. La portada baja `empresas`, `organos` y `destacadas`; cada ficha, un cubo de `por_empresa/` o `por_organo/`; y la búsqueda por objeto, `adjudicaciones.parquet` entero (ver «Límites conocidos» en el README). Mira en el registro cuánto pesa ese último: con las tres fuentes, cada mes suma unos 6 MB a `adjudicaciones.parquet`, así que el año en curso ronda los 70 MB. Es demasiado para que la búsqueda lo baje entero: si la búsqueda va lenta, se puede quitar `menores` con `--fuentes plataforma,agregadas` en `download.py`, hasta partir también la búsqueda.
 
 ## 3. Dominio lupa.felixcorcoran.es (5 min)
 
@@ -31,3 +31,11 @@ La rama `claude/pensive-shannon-9qq93z` ya trae:
 ## 5. LinkedIn
 
 Textos listos en [`linkedin.md`](linkedin.md). Cambia las cifras marcadas con ⟨…⟩ por las del `resumen.json` publicado.
+
+## Siguiente tanda (sin empezar)
+
+- Partir la búsqueda por objeto en cubos o índices, para poder publicar el histórico completo (Plataforma desde 2012, agregadas desde 2016, menores desde 2018).
+- Red empresa–órgano (grafo).
+- Alertas por RSS por empresa u órgano.
+- Versión en inglés.
+- Revisar empresas con importes atípicos de las plataformas autonómicas: una ficha de prueba mostró 2,4 mil M€ con 2 adjudicaciones sin fecha.
