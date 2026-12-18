@@ -7,6 +7,9 @@ Uso:
 - Para los años cerrados hay un ZIP anual; para el año en curso, uno por mes.
 - Un ZIP que ya está en la carpeta no se vuelve a bajar, salvo el del mes en
   curso y el anterior, que la Plataforma sigue ampliando.
+- Si no se puede volver a bajar uno de esos dos y ya hay una copia anterior,
+  se sigue con ella y se avisa: la web sale con datos de un día antes en lugar
+  de no salir. Solo falla si falta un ZIP que no se tenía.
 - Las URL salen de la página oficial: no se construyen a mano.
 """
 
@@ -108,8 +111,13 @@ def download(page: str, link: re.Pattern, desde: int, folder: Path) -> None:
             try:
                 print(future.result(), flush=True)
             except BaseException as err:  # get() termina con SystemExit
-                failed.append(futures[future][1].name)
-                print(f"error: {err}", file=sys.stderr, flush=True)
+                dest = futures[future][1]
+                # get() escribe en un .part, así que la copia anterior sigue intacta.
+                if dest.exists():
+                    print(f"::warning::No se pudo actualizar {dest.name}; se usa la copia anterior. ({err})", flush=True)
+                else:
+                    failed.append(dest.name)
+                    print(f"error: {err}", file=sys.stderr, flush=True)
     if failed:
         raise SystemExit(f"No se bajaron: {', '.join(failed)}")
     print(f"{len(wanted)} ficheros en {folder}")
