@@ -6,27 +6,45 @@ import './style.css';
 
 import { porObjeto } from './search';
 import { connect, query, tables, type Row } from './db';
-import { code, ESTADO, PROCEDIMIENTO, TIPO } from './codes';
+import { code, PROCEDIMIENTO, TIPO } from './codes';
+import { href, lang, parse, setLang, t, type Kind, type Lang } from './i18n';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 
 // ---------- formato ----------
 
-const eur = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0, useGrouping: 'always' } as unknown as Intl.NumberFormatOptions);
-const int = new Intl.NumberFormat('es-ES', { useGrouping: 'always' } as unknown as Intl.NumberFormatOptions);
-const pct = new Intl.NumberFormat('es-ES', { style: 'percent', maximumFractionDigits: 0 });
+const LOCALE: Record<Lang, string> = { es: 'es-ES', en: 'en-GB' };
+const formats = new Map<string, Intl.NumberFormat>();
+/** Un formato de número por idioma, creado una vez. */
+function fmt(kind: 'eur' | 'int' | 'pct' | 'dec'): Intl.NumberFormat {
+	const key = `${lang}:${kind}`;
+	if (!formats.has(key)) {
+		const options = {
+			eur: { style: 'currency', currency: 'EUR', maximumFractionDigits: 0, useGrouping: 'always' },
+			int: { useGrouping: 'always' },
+			pct: { style: 'percent', maximumFractionDigits: 0 },
+			dec: { maximumFractionDigits: 1 },
+		}[kind] as unknown as Intl.NumberFormatOptions;
+		formats.set(key, new Intl.NumberFormat(LOCALE[lang], options));
+	}
+	return formats.get(key)!;
+}
 
 function money(v: unknown): string {
 	if (v == null) return '—';
 	const n = Number(v);
-	if (Math.abs(n) >= 1e9) return `${(n / 1e9).toLocaleString('es-ES', { maximumFractionDigits: 1 })} mil M€`;
-	if (Math.abs(n) >= 1e6) return `${(n / 1e6).toLocaleString('es-ES', { maximumFractionDigits: 1 })} M€`;
-	return eur.format(n);
+	if (Math.abs(n) >= 1e9) return t(`${fmt('dec').format(n / 1e9)} mil M€`, `€${fmt('dec').format(n / 1e9)}bn`);
+	if (Math.abs(n) >= 1e6) return t(`${fmt('dec').format(n / 1e6)} M€`, `€${fmt('dec').format(n / 1e6)}M`);
+	return fmt('eur').format(n);
 }
-const num = (v: unknown) => (v == null ? '—' : int.format(Number(v)));
+const num = (v: unknown) => (v == null ? '—' : fmt('int').format(Number(v)));
 /** «1 órgano», «3 órganos». */
 const plural = (v: unknown, one: string, many: string) => `${num(v)} ${Number(v) === 1 ? one : many}`;
-const share = (v: unknown) => (v == null ? '—' : pct.format(Number(v)));
+const share = (v: unknown) => (v == null ? '—' : fmt('pct').format(Number(v)));
+/** «Comillas» en español, “quotes” en inglés. */
+const quote = (v: string) => t(`«${v}»`, `“${v}”`);
+const AWARDS: [string, string] = ['adjudicación', 'adjudicaciones'];
+const awards = (v: unknown) => (lang === 'en' ? plural(v, 'award', 'awards') : plural(v, ...AWARDS));
 
 function esc(v: unknown): string {
 	return String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -45,8 +63,8 @@ const fichaUrl = (evl: unknown): string | null => {
 	}
 };
 
-const empresaHref = (nif: unknown) => `#/empresa/${encodeURIComponent(String(nif))}`;
-const organoHref = (name: unknown) => `#/organo/${encodeURIComponent(String(name))}`;
+const empresaHref = (nif: unknown) => href('empresa', String(nif));
+const organoHref = (name: unknown) => href('organo', String(name));
 
 function date(v: unknown): string {
 	if (!v) return '—';
@@ -56,13 +74,19 @@ function date(v: unknown): string {
 
 // ---------- piezas ----------
 
+/** La vista en pantalla, para enlazar la misma en el otro idioma. */
+let current: { kind?: Kind; arg?: string; qs: string } = { qs: '' };
+
 function header(active = ''): string {
+	const other: Lang = lang === 'en' ? 'es' : 'en';
+	const switchTo = href(current.kind, current.arg, other) + (current.qs ? `?${current.qs}` : '');
 	return `
 	<header class="top">
-		<a href="#/" class="brand" aria-label="Lupa de contratos, inicio">Lupa<em>de contratos</em></a>
+		<a href="${href()}" class="brand" aria-label="${t('Lupa de contratos, inicio', 'Lupa de contratos, home')}">Lupa<em>${t('de contratos', 'public contracts')}</em></a>
 		<nav>
-			<a href="#/buscar" ${active === 'buscar' ? 'aria-current="page"' : ''}>Buscar</a>
-			<a href="#/metodo" ${active === 'metodo' ? 'aria-current="page"' : ''}>Método</a>
+			<a href="${href('buscar')}" ${active === 'buscar' ? 'aria-current="page"' : ''}>${t('Buscar', 'Search')}</a>
+			<a href="${href('metodo')}" ${active === 'metodo' ? 'aria-current="page"' : ''}>${t('Método', 'Method')}</a>
+			<a href="${switchTo}" lang="${other}" hreflang="${other}" class="lang">${other === 'en' ? '<span aria-hidden="true">EN</span><span class="sr-only">English</span>' : '<span aria-hidden="true">ES</span><span class="sr-only">Español</span>'}</a>
 		</nav>
 	</header>`;
 }
@@ -70,14 +94,14 @@ function header(active = ''): string {
 function searchBox(value = ''): string {
 	return `
 	<form class="search" role="search" data-search>
-		<label for="q" class="sr-only">Buscar empresa, CIF, órgano o contrato</label>
+		<label for="q" class="sr-only">${t('Buscar empresa, CIF, órgano o contrato', 'Search a company, tax ID, contracting authority or contract')}</label>
 		<input id="q" name="q" type="search" value="${esc(value)}" autocomplete="off"
-			placeholder="Empresa, CIF, órgano u objeto del contrato" />
-		<button type="submit">Buscar</button>
+			placeholder="${t('Empresa, CIF, órgano u objeto del contrato', 'Company, tax ID, authority or subject')}" />
+		<button type="submit">${t('Buscar', 'Search')}</button>
 	</form>`;
 }
 
-function loading(text = 'Consultando los datos…'): string {
+function loading(text = t('Consultando los datos…', 'Querying the data…')): string {
 	return `<p class="loading" role="status"><span></span>${esc(text)}</p>`;
 }
 
@@ -90,29 +114,37 @@ function stat(label: string, value: string, note = ''): string {
 }
 
 function awardsTable(rows: Row[], { showOrgano = true, showEmpresa = true } = {}): string {
-	if (!rows.length) return empty('No hay adjudicaciones con estos datos.');
+	if (!rows.length) return empty(t('No hay adjudicaciones con estos datos.', 'No awards in this data.'));
+	const L = {
+		fecha: t('Fecha', 'Date'),
+		contrato: t('Contrato', 'Contract'),
+		empresa: t('Adjudicataria', 'Winner'),
+		organo: t('Órgano', 'Authority'),
+		ofertas: t('Ofertas', 'Bids'),
+		importe: t('Importe sin IVA', 'Amount excl. VAT'),
+	};
 	return `
 	<div class="table-wrap"><table>
 		<thead><tr>
-			<th scope="col">Fecha</th>
-			<th scope="col">Contrato</th>
-			${showEmpresa ? '<th scope="col">Adjudicataria</th>' : ''}
-			${showOrgano ? '<th scope="col">Órgano</th>' : ''}
-			<th scope="col" class="n">Ofertas</th>
-			<th scope="col" class="n">Importe sin IVA</th>
+			<th scope="col">${L.fecha}</th>
+			<th scope="col">${L.contrato}</th>
+			${showEmpresa ? `<th scope="col">${L.empresa}</th>` : ''}
+			${showOrgano ? `<th scope="col">${L.organo}</th>` : ''}
+			<th scope="col" class="n">${L.ofertas}</th>
+			<th scope="col" class="n">${L.importe}</th>
 		</tr></thead>
 		<tbody>${rows
 			.map(
 				(r) => `<tr>
-			<td class="mono fecha" data-label="Fecha">${date(r.fecha)}</td>
+			<td class="mono fecha" data-label="${L.fecha}">${date(r.fecha)}</td>
 			<td class="objeto">
-				${fichaUrl(r.evl) ? `<a href="${esc(fichaUrl(r.evl))}" target="_blank" rel="noopener" title="Ver el expediente en su plataforma oficial">${esc(r.objeto)}</a>` : esc(r.objeto)}
-				<small>${esc(code(TIPO, r.tipo))} · ${esc(code(PROCEDIMIENTO, r.procedimiento))}${r.lote ? ` · Lote ${esc(r.lote)}` : ''}</small>
+				${fichaUrl(r.evl) ? `<a href="${esc(fichaUrl(r.evl))}" target="_blank" rel="noopener" title="${t('Ver el expediente en su plataforma oficial', 'See the record on its official platform')}">${esc(r.objeto)}</a>` : esc(r.objeto)}
+				<small>${esc(code(TIPO, r.tipo))} · ${esc(code(PROCEDIMIENTO, r.procedimiento))}${r.lote ? ` · ${t('Lote', 'Lot')} ${esc(r.lote)}` : ''}</small>
 			</td>
-			${showEmpresa ? `<td data-label="Adjudicataria"><a href="${empresaHref(r.adjudicatario_nif)}">${esc(r.adjudicatario)}</a></td>` : ''}
-			${showOrgano ? `<td data-label="Órgano"><a href="${organoHref(r.organo)}">${esc(r.organo)}</a></td>` : ''}
-			<td class="n ${r.ofertas === 1 ? 'flag' : ''}" data-label="Ofertas">${num(r.ofertas)}</td>
-			<td class="n mono" data-label="Importe sin IVA">${money(r.importe)}</td>
+			${showEmpresa ? `<td data-label="${L.empresa}"><a href="${empresaHref(r.adjudicatario_nif)}">${esc(r.adjudicatario)}</a></td>` : ''}
+			${showOrgano ? `<td data-label="${L.organo}"><a href="${organoHref(r.organo)}">${esc(r.organo)}</a></td>` : ''}
+			<td class="n ${r.ofertas === 1 ? 'flag' : ''}" data-label="${L.ofertas}">${num(r.ofertas)}</td>
+			<td class="n mono" data-label="${L.importe}">${money(r.importe)}</td>
 		</tr>`,
 			)
 			.join('')}</tbody>
@@ -141,13 +173,13 @@ function monthlyChart(found: Row[]): string {
 	const bars = rows
 		.map((r, i) => {
 			const h = Math.max(1, ((Number(r.importe) || 0) / max) * 100);
-			return `<rect x="${i * w + w * 0.15}" y="${100 - h}" width="${w * 0.7}" height="${h}"><title>${esc(r.mes)}: ${money(r.importe)} en ${num(r.n)} adjudicaciones</title></rect>`;
+			return `<rect x="${i * w + w * 0.15}" y="${100 - h}" width="${w * 0.7}" height="${h}"><title>${esc(r.mes)}: ${money(r.importe)} ${t('en', 'in')} ${awards(r.n)}</title></rect>`;
 		})
 		.join('');
 	return `
 	<figure class="chart">
-		<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Importe adjudicado por mes">${bars}</svg>
-		<figcaption><span>${esc(rows[0].mes)}</span><span>Importe adjudicado por mes</span><span>${esc(rows.at(-1)!.mes)}</span></figcaption>
+		<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${t('Importe adjudicado por mes', 'Amount awarded per month')}">${bars}</svg>
+		<figcaption><span>${esc(rows[0].mes)}</span><span>${t('Importe adjudicado por mes', 'Amount awarded per month')}</span><span>${esc(rows.at(-1)!.mes)}</span></figcaption>
 	</figure>`;
 }
 
@@ -178,6 +210,17 @@ const BAJA = (where: string, table: string) =>
 	`SELECT median(1 - importe / presupuesto) AS baja, count(*) AS n FROM ${table}
 	WHERE ${where} AND coalesce(lote, '') = '' AND presupuesto > 0 AND importe > 0 AND importe <= presupuesto`;
 
+function bajaStat(baja: Row | undefined): string {
+	const n = baja?.n ? Number(baja.n) : 0;
+	return stat(
+		t('Baja mediana', 'Median discount'),
+		share(n ? baja!.baja : null),
+		n
+			? t(`bajo el presupuesto, en ${plural(n, 'expediente', 'expedientes')} sin lotes`, `below the budget, in ${plural(n, 'tender', 'tenders')} without lots`)
+			: t('sin expedientes comparables', 'no comparable tenders'),
+	);
+}
+
 /** Lo que una vista deja por hacer después de pintarse (p. ej. rellenar listas). */
 let afterRender: (() => Promise<void>) | null = null;
 
@@ -190,7 +233,7 @@ function fill(slot: string, html: string) {
 }
 
 const placeholder = (slot: string) =>
-	`<div data-slot="${slot}" aria-busy="true"><p class="pending">Consultando los datos…</p></div>`;
+	`<div data-slot="${slot}" aria-busy="true"><p class="pending">${t('Consultando los datos…', 'Querying the data…')}</p></div>`;
 
 async function home(): Promise<string> {
 	const r = await getResumen();
@@ -206,14 +249,14 @@ async function home(): Promise<string> {
 		fill('top', `<ol class="rank">${top
 			.map(
 				(e, i) => `<li><span class="pos">${i + 1}</span><a href="${empresaHref(e.nif)}">${esc(e.nombre)}</a>
-				<span class="meta">${plural(e.adjudicaciones, 'adjudicación', 'adjudicaciones')} · ${plural(e.organos, 'órgano', 'órganos')}</span>
+				<span class="meta">${awards(e.adjudicaciones)} · ${t(plural(e.organos, 'órgano', 'órganos'), plural(e.organos, 'authority', 'authorities'))}</span>
 				<span class="val">${money(e.importe)}</span></li>`,
 			)
 			.join('')}</ol>`);
 		fill('solo', `<ol class="rank">${solo
 			.map(
 				(o, i) => `<li><span class="pos">${i + 1}</span><a href="${organoHref(o.organo)}">${esc(o.organo)}</a>
-				<span class="meta">${plural(o.adjudicaciones, 'adjudicación', 'adjudicaciones')} · ${money(o.importe)}</span>
+				<span class="meta">${awards(o.adjudicaciones)} · ${money(o.importe)}</span>
 				<span class="val">${share(o.oferta_unica)}</span></li>`,
 			)
 			.join('')}</ol>`);
@@ -223,33 +266,39 @@ async function home(): Promise<string> {
 	${header()}
 	<main id="main">
 		<section class="hero">
-			<p class="kicker">Contratación pública en España · datos abiertos</p>
-			<h1>¿Quién gana los <em>contratos públicos</em>?</h1>
-			<p class="lede">Busca una empresa por su nombre o su CIF y mira qué le han adjudicado, quién se lo ha adjudicado y cuántas empresas compitieron. Todo sale de los datos abiertos de la Plataforma de Contratación del Sector Público, de las plataformas autonómicas y de los contratos menores.</p>
+			<p class="kicker">${t('Contratación pública en España · datos abiertos', 'Public procurement in Spain · open data')}</p>
+			<h1>${t('¿Quién gana los <em>contratos públicos</em>?', 'Who wins <em>public contracts</em>?')}</h1>
+			<p class="lede">${t(
+				'Busca una empresa por su nombre o su CIF y mira qué le han adjudicado, quién se lo ha adjudicado y cuántas empresas compitieron. Todo sale de los datos abiertos de la Plataforma de Contratación del Sector Público, de las plataformas autonómicas y de los contratos menores.',
+				'Look up a company by name or tax ID and see what it has been awarded, who awarded it and how many companies competed. Everything comes from the open data of Spain’s Public Sector Procurement Platform, the regional platforms and minor contracts.',
+			)}</p>
 			${searchBox()}
 		</section>
 		<dl class="stats">
-			${stat('Adjudicaciones', num(r.adjudicaciones), `de ${num(r.contratos)} expedientes`)}
-			${stat('Importe adjudicado', money(r.importe), 'sin IVA, tal como lo publica cada órgano; cada importe cuenta una vez')}
-			${stat('Con una sola oferta', share(r.oferta_unica), 'de las adjudicaciones que dicen cuántas ofertas hubo')}
-			${stat('Empresas', num(r.empresas), `y ${num(r.organos)} órganos de contratación`)}
+			${stat(t('Adjudicaciones', 'Awards'), num(r.adjudicaciones), t(`de ${num(r.contratos)} expedientes`, `from ${num(r.contratos)} tenders`))}
+			${stat(t('Importe adjudicado', 'Amount awarded'), money(r.importe), t('sin IVA, tal como lo publica cada órgano; cada importe cuenta una vez', 'excl. VAT, as each authority publishes it; each amount counts once'))}
+			${stat(t('Con una sola oferta', 'Single bid'), share(r.oferta_unica), t('de las adjudicaciones que dicen cuántas ofertas hubo, sin contar menores', 'of the awards that state how many bids there were, excluding minor contracts'))}
+			${stat(t('Empresas', 'Companies'), num(r.empresas), t(`y ${num(r.organos)} órganos de contratación`, `and ${num(r.organos)} contracting authorities`))}
 		</dl>
-		<p class="coverage">Datos de ${esc(r.fuentes.length)} fichero${r.fuentes.length === 1 ? '' : 's'} mensual${r.fuentes.length === 1 ? '' : 'es'} · adjudicaciones fechadas hasta el ${date(r.hasta)} · <a href="#/metodo">qué incluye y qué no</a></p>
+		<p class="coverage">${t(
+			`Datos de ${plural(r.fuentes.length, 'fichero ZIP', 'ficheros ZIP')} · adjudicaciones fechadas hasta el ${date(r.hasta)} · <a href="${href('metodo')}">qué incluye y qué no</a>`,
+			`Data from ${plural(r.fuentes.length, 'ZIP file', 'ZIP files')} · awards dated up to ${date(r.hasta)} · <a href="${href('metodo')}">what is and isn’t included</a>`,
+		)}</p>
 
 		<div class="grid2">
 			<section>
-				<h2>Las que más importe suman</h2>
+				<h2>${t('Las que más importe suman', 'Companies with the largest total')}</h2>
 				${placeholder('top')}
 			</section>
 			<section>
-				<h2>Órganos donde más se adjudica con una sola oferta</h2>
-				<p class="note">Con 10 adjudicaciones o más. Una sola oferta no es una irregularidad: es una señal para mirar el expediente.</p>
+				<h2>${t('Órganos donde más se adjudica con una sola oferta', 'Authorities with the most single-bid awards')}</h2>
+				<p class="note">${t('Con 10 adjudicaciones o más. Una sola oferta no es una irregularidad: es una señal para mirar el expediente.', 'With 10 awards or more. A single bid is not an irregularity: it is a sign to look at the record.')}</p>
 				${placeholder('solo')}
 			</section>
 		</div>
 
 		<section>
-			<h2>Las adjudicaciones más grandes del último mes con datos</h2>
+			<h2>${t('Las adjudicaciones más grandes del último mes con datos', 'The largest awards in the latest month of data')}</h2>
 			${placeholder('grandes')}
 		</section>
 	</main>`;
@@ -258,8 +307,11 @@ async function home(): Promise<string> {
 async function search(q: string): Promise<string> {
 	const term = q.trim();
 	if (!term) {
-		return `${header('buscar')}<main id="main" class="narrow"><h1 class="page">Buscar</h1>${searchBox()}
-		<p class="note">Escribe el nombre de una empresa, su CIF (B12345678), un órgano («Ayuntamiento de Málaga») o palabras del objeto del contrato («limpieza viaria»).</p></main>`;
+		return `${header('buscar')}<main id="main" class="narrow"><h1 class="page">${t('Buscar', 'Search')}</h1>${searchBox()}
+		<p class="note">${t(
+			'Escribe el nombre de una empresa, su CIF (B12345678), un órgano («Ayuntamiento de Málaga») o palabras del objeto del contrato («limpieza viaria»).',
+			'Type a company name, its tax ID (B12345678), a contracting authority (“Ayuntamiento de Málaga”) or words from the contract subject (“limpieza viaria”). The data is in Spanish, so search in Spanish.',
+		)}</p></main>`;
 	}
 	const like = `%${term}%`;
 	const nif = term.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -274,27 +326,32 @@ async function search(q: string): Promise<string> {
 		porObjeto(term, 30),
 	]);
 	const list = (rows: Row[], fn: (r: Row) => string) =>
-		rows.length ? `<ul class="hits">${rows.map(fn).join('')}</ul>` : empty('Nada con ese texto.');
+		rows.length ? `<ul class="hits">${rows.map(fn).join('')}</ul>` : empty(t('Nada con ese texto.', 'Nothing with that text.'));
+	const words = hits.palabras.map((w) => quote(esc(w))).join(', ');
+	const all = hits.palabras.length > 1;
 	return `
 	${header('buscar')}
 	<main id="main">
-		<h1 class="page">Resultados para «${esc(term)}»</h1>
+		<h1 class="page">${t('Resultados para', 'Results for')} ${quote(esc(term))}</h1>
 		${searchBox(term)}
 		<div class="grid2">
-			<section><h2>Empresas <span class="count">${empresas.length}${empresas.length === 20 ? '+' : ''}</span></h2>
+			<section><h2>${t('Empresas', 'Companies')} <span class="count">${empresas.length}${empresas.length === 20 ? '+' : ''}</span></h2>
 				${list(empresas, (e) => `<li><a href="${empresaHref(e.nif)}">${esc(e.nombre)}</a><span class="meta mono">${esc(e.nif)}</span><span class="val">${money(e.importe)}</span></li>`)}
 			</section>
-			<section><h2>Órganos <span class="count">${organos.length}${organos.length === 20 ? '+' : ''}</span></h2>
-				${list(organos, (o) => `<li><a href="${organoHref(o.organo)}">${esc(o.organo)}</a><span class="meta">${plural(o.adjudicaciones, 'adjudicación', 'adjudicaciones')}</span><span class="val">${money(o.importe)}</span></li>`)}
+			<section><h2>${t('Órganos', 'Authorities')} <span class="count">${organos.length}${organos.length === 20 ? '+' : ''}</span></h2>
+				${list(organos, (o) => `<li><a href="${organoHref(o.organo)}">${esc(o.organo)}</a><span class="meta">${awards(o.adjudicaciones)}</span><span class="val">${money(o.importe)}</span></li>`)}
 			</section>
 		</div>
-		<section><h2>Contratos que lo mencionan <span class="count">${num(hits.total)}</span></h2>
+		<section><h2>${t('Contratos que lo mencionan', 'Contracts that mention it')} <span class="count">${num(hits.total)}</span></h2>
 			${
 				!hits.palabras.length
-					? empty('Para buscar en el objeto del contrato, escribe palabras de tres letras o más.')
+					? empty(t('Para buscar en el objeto del contrato, escribe palabras de tres letras o más.', 'To search contract subjects, type words of three letters or more.'))
 					: hits.total
-						? `${hits.total > hits.filas.length ? `<p class="note">Las ${num(hits.filas.length)} de mayor importe de ${plural(hits.total, 'adjudicación', 'adjudicaciones')} cuyo objeto tiene ${hits.palabras.length > 1 ? 'todas estas palabras' : 'esta palabra'}: ${hits.palabras.map((w) => `«${esc(w)}»`).join(', ')}.</p>` : ''}${awardsTable(hits.filas)}`
-						: empty(`Ningún objeto de contrato tiene ${hits.palabras.length > 1 ? 'todas estas palabras' : 'esa palabra'}: ${hits.palabras.map((w) => `«${w}»`).join(', ')}.`)
+						? `${hits.total > hits.filas.length ? `<p class="note">${t(
+								`Las ${num(hits.filas.length)} de mayor importe de ${awards(hits.total)} cuyo objeto tiene ${all ? 'todas estas palabras' : 'esta palabra'}: ${words}.`,
+								`The ${num(hits.filas.length)} largest of ${awards(hits.total)} whose subject has ${all ? 'all these words' : 'this word'}: ${words}.`,
+							)}</p>` : ''}${awardsTable(hits.filas)}`
+						: `<p class="empty">${t(`Ningún objeto de contrato tiene ${all ? 'todas estas palabras' : 'esa palabra'}: ${words}.`, `No contract subject has ${all ? 'all these words' : 'that word'}: ${words}.`)}</p>`
 			}
 		</section>
 	</main>`;
@@ -303,7 +360,7 @@ async function search(q: string): Promise<string> {
 async function empresa(nif: string): Promise<string> {
 	const [E, A] = await Promise.all([tables.empresas(), tables.deEmpresa(nif)]);
 	const [e] = await query(`SELECT *, strftime(primera, '%Y-%m-%d') AS d1, strftime(ultima, '%Y-%m-%d') AS d2 FROM ${E} WHERE nif = ?`, nif);
-	if (!e) return `${header()}<main id="main" class="narrow"><h1 class="page">No está en los datos</h1>${empty(`No hay adjudicaciones a ${nif} en los datos cargados.`)}${searchBox()}</main>`;
+	if (!e) return `${header()}<main id="main" class="narrow"><h1 class="page">${t('No está en los datos', 'Not in the data')}</h1>${empty(t(`No hay adjudicaciones a ${nif} en los datos cargados.`, `There are no awards to ${nif} in the loaded data.`))}${searchBox()}</main>`;
 	const [nombres, organos, meses, lista, [baja]] = await Promise.all([
 		query(`SELECT adjudicatario AS nombre, count(*) AS n FROM ${A} WHERE adjudicatario_nif = ? GROUP BY 1 ORDER BY 2 DESC`, nif),
 		query(
@@ -325,28 +382,28 @@ async function empresa(nif: string): Promise<string> {
 	return `
 	${header()}
 	<main id="main">
-		<p class="kicker">Empresa adjudicataria · <span class="mono">${esc(e.nif)}</span></p>
+		<p class="kicker">${t('Empresa adjudicataria', 'Winning company')} · <span class="mono">${esc(e.nif)}</span></p>
 		<h1 class="page">${esc(e.nombre)}</h1>
-		${nombres.length > 1 ? `<details class="note variants"><summary>Aparece con ${nombres.length} nombres distintos para el mismo NIF. Se agrupan por NIF, no por nombre.</summary><ul>${nombres.map((n) => `<li>«${esc(n.nombre)}» <span class="meta">${plural(n.n, 'vez', 'veces')}</span></li>`).join('')}</ul></details>` : ''}
+		${nombres.length > 1 ? `<details class="note variants"><summary>${t(`Aparece con ${nombres.length} nombres distintos para el mismo NIF. Se agrupan por NIF, no por nombre.`, `It appears under ${nombres.length} different names for the same tax ID. Awards are grouped by tax ID, not by name.`)}</summary><ul>${nombres.map((n) => `<li>${quote(esc(n.nombre))} <span class="meta">${t(plural(n.n, 'vez', 'veces'), plural(n.n, 'time', 'times'))}</span></li>`).join('')}</ul></details>` : ''}
 		<dl class="stats">
-			${stat('Importe adjudicado', money(e.importe), 'sin IVA')}
-			${stat('Adjudicaciones', num(e.adjudicaciones), `${date(e.d1)} – ${date(e.d2)}`)}
-			${stat('Órganos distintos', num(e.organos))}
-			${stat('Con una sola oferta', share(unica), solo.length ? `en ${num(solo.length)} con nº de ofertas publicado, sin contar menores` : 'no se publicó el nº de ofertas')}
-			${stat('Baja mediana', share(baja?.n ? baja.baja : null), baja?.n ? `bajo el presupuesto, en ${plural(baja.n, 'expediente', 'expedientes')} sin lotes` : 'sin expedientes comparables')}
+			${stat(t('Importe adjudicado', 'Amount awarded'), money(e.importe), t('sin IVA', 'excl. VAT'))}
+			${stat(t('Adjudicaciones', 'Awards'), num(e.adjudicaciones), `${date(e.d1)} – ${date(e.d2)}`)}
+			${stat(t('Órganos distintos', 'Distinct authorities'), num(e.organos))}
+			${stat(t('Con una sola oferta', 'Single bid'), share(unica), solo.length ? t(`en ${num(solo.length)} con nº de ofertas publicado, sin contar menores`, `in ${num(solo.length)} with the number of bids published, excluding minor contracts`) : t('no se publicó el nº de ofertas', 'number of bids not published'))}
+			${bajaStat(baja)}
 		</dl>
 		${monthlyChart(meses)}
 		<section>
-			<h2>Quién le adjudica</h2>
+			<h2>${t('Quién le adjudica', 'Who awards to it')}</h2>
 			<ol class="rank bars">${organos
 				.map(
 					(o, i) => `<li style="--w:${Math.max(0.02, Number(o.peso) || 0).toFixed(3)}"><span class="pos">${i + 1}</span><a href="${organoHref(o.organo)}">${esc(o.organo)}</a>
-					<span class="meta">${plural(o.n, 'adjudicación', 'adjudicaciones')} · ${share(o.peso)} de su importe</span><span class="val">${money(o.importe)}</span></li>`,
+					<span class="meta">${awards(o.n)} · ${t(`${share(o.peso)} de su importe`, `${share(o.peso)} of its total`)}</span><span class="val">${money(o.importe)}</span></li>`,
 				)
 				.join('')}</ol>
 		</section>
 		<section>
-			<h2>Adjudicaciones${lista.length === 100 ? ' (las 100 más recientes)' : ''}</h2>
+			<h2>${t('Adjudicaciones', 'Awards')}${lista.length === 100 ? t(' (las 100 más recientes)', ' (latest 100)') : ''}</h2>
 			${awardsTable(lista, { showEmpresa: false })}
 		</section>
 	</main>`;
@@ -355,7 +412,7 @@ async function empresa(nif: string): Promise<string> {
 async function organo(name: string): Promise<string> {
 	const [O, A] = await Promise.all([tables.organos(), tables.deOrgano(name)]);
 	const [o] = await query(`SELECT * FROM ${O} WHERE organo = ?`, name);
-	if (!o) return `${header()}<main id="main" class="narrow"><h1 class="page">No está en los datos</h1>${empty('Ese órgano no aparece en los datos cargados.')}${searchBox()}</main>`;
+	if (!o) return `${header()}<main id="main" class="narrow"><h1 class="page">${t('No está en los datos', 'Not in the data')}</h1>${empty(t('Ese órgano no aparece en los datos cargados.', 'That authority is not in the loaded data.'))}${searchBox()}</main>`;
 	const [proveedores, porProc, lista, [baja]] = await Promise.all([
 		query(
 			`SELECT adjudicatario_nif AS nif, any_value(adjudicatario) AS nombre, count(*) AS n, sum(importe) AS importe
@@ -377,35 +434,35 @@ async function organo(name: string): Promise<string> {
 	return `
 	${header()}
 	<main id="main">
-		<p class="kicker">Órgano de contratación${o.nif ? ` · <span class="mono">${esc(o.nif)}</span>` : ''}</p>
+		<p class="kicker">${t('Órgano de contratación', 'Contracting authority')}${o.nif ? ` · <span class="mono">${esc(o.nif)}</span>` : ''}</p>
 		<h1 class="page">${esc(o.organo)}</h1>
 		${o.jerarquia ? `<p class="crumbs">${esc(o.jerarquia)}</p>` : ''}
 		<dl class="stats">
-			${stat('Importe adjudicado', money(o.importe), 'sin IVA')}
-			${stat('Adjudicaciones', num(o.adjudicaciones), `de ${num(o.expedientes)} expedientes`)}
-			${stat('Con una sola oferta', share(o.oferta_unica), 'de las que publican el nº de ofertas')}
-			${stat('Al primer proveedor', share(top?.peso), top ? String(top.nombre) : '')}
-			${stat('Baja mediana', share(baja?.n ? baja.baja : null), baja?.n ? `bajo el presupuesto, en ${plural(baja.n, 'expediente', 'expedientes')} sin lotes` : 'sin expedientes comparables')}
+			${stat(t('Importe adjudicado', 'Amount awarded'), money(o.importe), t('sin IVA', 'excl. VAT'))}
+			${stat(t('Adjudicaciones', 'Awards'), num(o.adjudicaciones), t(`de ${num(o.expedientes)} expedientes`, `from ${num(o.expedientes)} tenders`))}
+			${stat(t('Con una sola oferta', 'Single bid'), share(o.oferta_unica), t('de las que publican el nº de ofertas, sin contar menores', 'of those publishing the number of bids, excluding minor contracts'))}
+			${stat(t('Al primer proveedor', 'To the top supplier'), share(top?.peso), top ? String(top.nombre) : '')}
+			${bajaStat(baja)}
 		</dl>
 		<div class="grid2">
 			<section>
-				<h2>A quién adjudica</h2>
+				<h2>${t('A quién adjudica', 'Who it awards to')}</h2>
 				<ol class="rank bars">${proveedores
 					.map(
 						(p, i) => `<li style="--w:${Math.max(0.02, Number(p.peso) || 0).toFixed(3)}"><span class="pos">${i + 1}</span><a href="${empresaHref(p.nif)}">${esc(p.nombre)}</a>
-						<span class="meta">${plural(p.n, 'adjudicación', 'adjudicaciones')} · ${share(p.peso)}</span><span class="val">${money(p.importe)}</span></li>`,
+						<span class="meta">${awards(p.n)} · ${share(p.peso)}</span><span class="val">${money(p.importe)}</span></li>`,
 					)
 					.join('')}</ol>
 			</section>
 			<section>
-				<h2>Cómo adjudica</h2>
+				<h2>${t('Cómo adjudica', 'How it awards')}</h2>
 				<ul class="hits">${porProc
-					.map((p) => `<li><span>${esc(code(PROCEDIMIENTO, p.procedimiento))}</span><span class="meta">${plural(p.n, 'adjudicación', 'adjudicaciones')}</span><span class="val">${money(p.importe)}</span></li>`)
+					.map((p) => `<li><span>${esc(code(PROCEDIMIENTO, p.procedimiento))}</span><span class="meta">${awards(p.n)}</span><span class="val">${money(p.importe)}</span></li>`)
 					.join('')}</ul>
 			</section>
 		</div>
 		<section>
-			<h2>Adjudicaciones${lista.length === 100 ? ' (las 100 más recientes)' : ''}</h2>
+			<h2>${t('Adjudicaciones', 'Awards')}${lista.length === 100 ? t(' (las 100 más recientes)', ' (latest 100)') : ''}</h2>
 			${awardsTable(lista, { showOrgano: false })}
 		</section>
 	</main>`;
@@ -413,6 +470,39 @@ async function organo(name: string): Promise<string> {
 
 async function metodo(): Promise<string> {
 	const r = await getResumen();
+	if (lang === 'en') return `
+	${header('metodo')}
+	<main id="main" class="narrow prose">
+		<h1 class="page">Method</h1>
+		<p class="lede">Lupa doesn’t interpret or accuse: it organises what the authorities themselves publish so it can be searched and compared.</p>
+
+		<h2>Where the data comes from</h2>
+		<p>From the three open procurement datasets that Spain’s Ministry of Finance publishes as ZIP files in ATOM/CODICE format: tenders from the buyer profiles hosted on the Public Sector Procurement Platform (Plataforma de Contratación del Sector Público), tenders from the regional platforms aggregated into it (Catalonia, Basque Country, Andalusia, Madrid, Galicia, Navarre, La Rioja…) and minor contracts. The three datasets share no records, so they are added up without counting anything twice. This version uses: ${r.fuentes.map((f) => `<code>${esc(f)}</code>`).join(', ')}. Generated on ${date(r.generado)}.</p>
+		<p>The data is published in Spanish: company and authority names and contract subjects are shown as published, untranslated. Search contract subjects in Spanish.</p>
+
+		<h2>What is and isn’t included</h2>
+		<ul>
+			<li>For records from regional platforms, the link goes to the record on that platform.</li>
+			<li>Contract subject search looks for whole words of three letters or more, ignoring case and accents, and shows the largest amounts first. The number next to the heading counts every award that has all the words.</li>
+			<li>The median discount compares the amount awarded with the tender budget, excluding VAT. It only counts tenders without lots (the budget covers the whole tender) with an amount between zero and the budget.</li>
+			<li>The share of single-bid awards excludes minor contracts, which are awarded without competition by definition.</li>
+			<li>The same tender is published many times, once per status change. Only the latest version is kept.</li>
+			<li>An award is each result with a winning company identified by its tax ID (NIF). A tender with lots can have several.</li>
+			<li>Companies are grouped by normalised tax ID (upper case, no spaces or hyphens). If a company appears under different names, the most frequent one is shown, with a note.</li>
+			<li>The amount is the one awarded excluding VAT, as each authority publishes it. If an authority publishes a wrong figure, that error shows here: nothing is corrected or estimated.</li>
+			<li>In a framework agreement with several companies, the authority usually publishes the same total for each one. Each company’s page shows that amount as is; in the totals and on the authority’s page, each amount counts once per tender and lot, so it isn’t added up several times.</li>
+			<li>Awards dated in the future or before 2000, which are errors at source, are left out of the monthly charts.</li>
+		</ul>
+
+		<h2>How to read “single bid”</h2>
+		<p>It is the share of awards where the authority declared receiving a single bid, out of those that publish that figure. There are legitimate reasons (markets with few suppliers, extensions, technical exclusivity), so it is a sign to review the record, not a conclusion.</p>
+
+		<h2>Download the data</h2>
+		<p>In Parquet: the full <a href="https://github.com/felixcorcoran/lupa-contratos/releases/download/datos/contratos.parquet">tenders</a> (latest version of each) and <a href="https://github.com/felixcorcoran/lupa-contratos/releases/download/datos/adjudicaciones.parquet">awards</a>, updated every night on GitHub; and the ones this page queries, <a href="data/empresas.parquet" download>companies</a> and <a href="data/organos.parquet" download>authorities</a>, plus the <a href="data/resumen.json">summary</a>. Column names are in Spanish. They open with DuckDB, Python or any tool that reads Parquet.</p>
+
+		<h2>How it works</h2>
+		<p>A scheduled GitHub Actions job downloads the ZIP files, extracts each record and saves it as Parquet files. This page queries them from your browser with DuckDB compiled to WebAssembly, fetching only the pieces each view needs; every search runs in your own browser. There is no server, no database and no log of what you search, and it costs nothing to run.</p>
+	</main>`;
 	return `
 	${header('metodo')}
 	<main id="main" class="narrow prose">
@@ -443,36 +533,53 @@ async function metodo(): Promise<string> {
 		<p>En Parquet: <a href="https://github.com/felixcorcoran/lupa-contratos/releases/download/datos/contratos.parquet">expedientes</a> (la última versión de cada uno) y <a href="https://github.com/felixcorcoran/lupa-contratos/releases/download/datos/adjudicaciones.parquet">adjudicaciones</a> completos, que se actualizan cada noche en GitHub; y los que consulta esta página, <a href="data/empresas.parquet" download>empresas</a> y <a href="data/organos.parquet" download>órganos</a>, y el <a href="data/resumen.json">resumen</a>. Se abren con DuckDB, Python o cualquier herramienta que lea Parquet.</p>
 
 		<h2>Cómo funciona</h2>
-		<p>Una tarea programada en GitHub Actions descarga los ZIP, extrae cada expediente y lo guarda en ficheros Parquet. Esta página los consulta desde tu navegador con DuckDB compilado a WebAssembly, que se descargan una vez al entrar; a partir de ahí, cada búsqueda se resuelve en tu propio navegador. No hay servidor ni base de datos ni registro de lo que buscas, y no cuesta nada mantenerla.</p>
+		<p>Una tarea programada en GitHub Actions descarga los ZIP, extrae cada expediente y lo guarda en ficheros Parquet. Esta página los consulta desde tu navegador con DuckDB compilado a WebAssembly, bajando solo las piezas que necesita cada vista; cada búsqueda se resuelve en tu propio navegador. No hay servidor ni base de datos ni registro de lo que buscas, y no cuesta nada mantenerla.</p>
 	</main>`;
 }
 
 // ---------- rutas ----------
 
+const FOOT: Record<Lang, string> = {
+	es: 'Datos abiertos de la Plataforma de Contratación del Sector Público (Ministerio de Hacienda), reutilizados según la Ley 37/2007. La Lupa no es una web oficial. Hecha por <a href="https://dev.felixcorcoran.es">Félix Corcoran</a>.',
+	en: 'Open data from Spain’s Public Sector Procurement Platform (Ministry of Finance), reused under Law 37/2007. Lupa is not an official website. Made by <a href="https://dev.felixcorcoran.es">Félix Corcoran</a>.',
+};
+
+/** Lo que no pinta ninguna vista: idioma del documento, salto al contenido y pie. */
+function chrome() {
+	const skip = document.querySelector<HTMLAnchorElement>('.skip');
+	if (skip) skip.textContent = t('Saltar al contenido', 'Skip to content');
+	const foot = document.querySelector('.foot p');
+	if (foot) foot.innerHTML = FOOT[lang];
+}
+
 async function route() {
-	const [path, qs = ''] = (location.hash.slice(1) || '/').split('?');
-	const parts = path.split('/').filter(Boolean).map((p) => decodeURIComponent(p));
+	const { l, kind, arg, qs } = parse(location.hash);
+	setLang(l);
+	current = { kind, arg, qs: kind === 'buscar' ? qs : '' };
+	chrome();
+	const site = 'Lupa de contratos';
 	let view: Promise<string>;
-	let title = 'Lupa de contratos';
-	if (parts[0] === 'buscar') {
+	let title = site;
+	if (kind === 'buscar') {
 		const q = new URLSearchParams(qs).get('q') ?? '';
 		view = search(q);
-		title = q ? `${q} · Buscar · Lupa de contratos` : 'Buscar · Lupa de contratos';
-	} else if (parts[0] === 'empresa' && parts[1]) {
-		view = empresa(parts.slice(1).join('/'));
-		title = `Empresa ${parts[1]} · Lupa de contratos`;
-	} else if (parts[0] === 'organo' && parts[1]) {
-		view = organo(parts.slice(1).join('/'));
-		title = `${parts.slice(1).join('/')} · Lupa de contratos`;
-	} else if (parts[0] === 'metodo') {
+		title = q ? `${q} · ${t('Buscar', 'Search')} · ${site}` : `${t('Buscar', 'Search')} · ${site}`;
+	} else if (kind === 'empresa' && arg) {
+		view = empresa(arg);
+		title = `${t('Empresa', 'Company')} ${arg} · ${site}`;
+	} else if (kind === 'organo' && arg) {
+		view = organo(arg);
+		title = `${arg} · ${site}`;
+	} else if (kind === 'metodo') {
 		view = metodo();
-		title = 'Método · Lupa de contratos';
+		title = `${t('Método', 'Method')} · ${site}`;
 	} else {
+		current = { qs: '' };
 		view = home();
 	}
 	document.title = title;
 	app.setAttribute('aria-busy', 'true');
-	if (!app.querySelector('main')) app.innerHTML = `${header()}<main id="main">${loading('Cargando el motor de consultas…')}</main>`;
+	if (!app.querySelector('main')) app.innerHTML = `${header()}<main id="main">${loading(t('Cargando el motor de consultas…', 'Loading the query engine…'))}</main>`;
 	else app.querySelector('main')!.insertAdjacentHTML('afterbegin', loading());
 	try {
 		afterRender = null;
@@ -482,13 +589,13 @@ async function route() {
 			afterRender = null;
 			after().catch((err) => {
 				console.error(err);
-				app.querySelectorAll('[data-slot]').forEach((el) => (el.innerHTML = '<p class="empty">No se han podido leer los datos.</p>'));
+				app.querySelectorAll('[data-slot]').forEach((el) => (el.innerHTML = `<p class="empty">${t('No se han podido leer los datos.', 'The data could not be read.')}</p>`));
 			});
 		}
 	} catch (err) {
 		console.error(err);
-		app.innerHTML = `${header()}<main id="main" class="narrow"><h1 class="page">No se han podido leer los datos</h1>
-		<p>${esc(err instanceof Error ? err.message : err)}</p><p><a href="#/">Volver al inicio</a></p></main>`;
+		app.innerHTML = `${header()}<main id="main" class="narrow"><h1 class="page">${t('No se han podido leer los datos', 'The data could not be read')}</h1>
+		<p>${esc(err instanceof Error ? err.message : err)}</p><p><a href="${href()}">${t('Volver al inicio', 'Back to home')}</a></p></main>`;
 	}
 	app.removeAttribute('aria-busy');
 	window.scrollTo({ top: 0 });
@@ -504,10 +611,13 @@ app.addEventListener('submit', (ev) => {
 	if (!form) return;
 	ev.preventDefault();
 	const q = new FormData(form).get('q')?.toString().trim() ?? '';
-	location.hash = `#/buscar?q=${encodeURIComponent(q)}`;
+	location.hash = `${href('buscar')}?q=${encodeURIComponent(q)}`;
 });
 
 window.addEventListener('hashchange', route);
+// Sin ruta y con el navegador en otro idioma que el español: la versión en inglés.
+// Un enlace explícito (#/ o #/en) siempre manda.
+if (!location.hash && !navigator.languages.some((l) => l.toLowerCase().startsWith('es'))) history.replaceState(null, '', '#/en');
 // El motor arranca ya, mientras se pinta la portada con el resumen.
 connect().catch(() => {});
 route();
