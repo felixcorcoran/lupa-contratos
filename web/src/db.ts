@@ -68,6 +68,16 @@ export const tables = {
 		const b = bucket(nif);
 		return view(`adj_empresa_${b}`, `por_empresa/${b}.parquet`);
 	},
+	/** Los 10 mayores proveedores de cada órgano del cubo de `organo`. */
+	redOrgano: (organo: string) => {
+		const b = bucket(organo);
+		return view(`red_organo_${b}`, `red_organo/${b}.parquet`);
+	},
+	/** Los 10 mayores órganos de cada empresa del cubo de `nif`. */
+	redEmpresa: (nif: string) => {
+		const b = bucket(nif);
+		return view(`red_empresa_${b}`, `red_empresa/${b}.parquet`);
+	},
 	/** Las adjudicaciones de un órgano: solo baja su cubo. */
 	deOrgano: (organo: string) => {
 		const b = bucket(organo);

@@ -35,7 +35,7 @@ Textos listos en [`linkedin.md`](linkedin.md). Cambia las cifras marcadas con �
 ## Siguiente tanda (sin empezar)
 
 - Hecho: la búsqueda por objeto ya va con índice de palabras y no baja ninguna tabla entera. Límite que queda: Pages admite 1 GB y cada mes con las tres fuentes ocupa unos 34 MB, así que la web cabe para unos dos años; el histórico completo solo cabe en las descargas de la Release `datos`.
-- Red empresa–órgano (grafo).
+- Hecho: red empresa–órgano en las fichas.
 - Alertas por RSS por empresa u órgano.
 - Hecho: versión en inglés en `#/en`.
 - Importes atípicos: en noviembre de 2026, una obra de rehabilitación de Donostiako Etxegintza (fuente agregada) publica 2.357 M€ adjudicados sobre un presupuesto de 2,5 M€, sin fecha. Es la cifra publicada (el Método avisa de que no se corrige nada), pero infla los totales: valorar marcar o excluir de los totales los importes muy por encima del presupuesto.

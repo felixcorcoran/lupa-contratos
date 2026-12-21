@@ -4,6 +4,7 @@ import '@fontsource-variable/archivo';
 import '@fontsource/jetbrains-mono/400.css';
 import './style.css';
 
+import { drawNet, netHtml, orderRight, type NetRight } from './net';
 import { porObjeto } from './search';
 import { connect, query, tables, type Row } from './db';
 import { code, PROCEDIMIENTO, TIPO } from './codes';
@@ -221,6 +222,68 @@ function bajaStat(baja: Row | undefined): string {
 	);
 }
 
+/** Cuántos vecinos directos y de segundo grado se dibujan en la red. */
+const RED_IZQ = 8;
+const RED_DER = 12;
+
+/** Une las filas de varios cubos de red (cada vecino puede estar en uno distinto). */
+async function redRows(view: (key: string) => Promise<string>, col: string, keys: string[]): Promise<Row[]> {
+	const parts = await Promise.all(keys.map(async (k) => query(`SELECT * FROM ${await view(k)} WHERE ${col} = ?`, k)));
+	return parts.flat();
+}
+
+/** Agrupa las uniones de segundo grado y se queda con las más conectadas. */
+function segundoGrado(rows: Row[], leftKey: string, rightKey: string, leftIndex: Map<string, number>, skip: string) {
+	const acc = new Map<string, { label: string; links: Set<number>; importe: number }>();
+	for (const r of rows) {
+		const k = String(r[rightKey]);
+		if (k === skip) continue;
+		const i = leftIndex.get(String(r[leftKey]));
+		if (i == null) continue;
+		const a = acc.get(k) ?? { label: String(r.nombre ?? k), links: new Set<number>(), importe: 0 };
+		a.links.add(i);
+		a.importe += Number(r.importe) || 0;
+		acc.set(k, a);
+	}
+	const sorted = [...acc.entries()].sort((a, b) => b[1].links.size - a[1].links.size || b[1].importe - a[1].importe);
+	// Primero, los compartidos por varios vecinos; después, por turnos, el mayor
+	// de cada vecino de la izquierda, para que ninguno se quede sin uniones.
+	const picked = sorted.filter(([, a]) => a.links.size > 1).slice(0, RED_DER);
+	const taken = new Set(picked.map(([k]) => k));
+	const queues = [...leftIndex.values()].map((i) => sorted.filter(([k, a]) => !taken.has(k) && a.links.has(i)));
+	for (let round = 0; picked.length < RED_DER && queues.some((q) => q.length); round++) {
+		for (const q of queues) {
+			while (q.length && taken.has(q[0][0])) q.shift();
+			const next = q.shift();
+			if (!next || picked.length >= RED_DER) continue;
+			picked.push(next);
+			taken.add(next[0]);
+		}
+	}
+	return picked;
+}
+
+function netSection(slot: string, title: string): string {
+	return `<section class="net-section"><h2>${title}</h2>${placeholder(slot)}</section>`;
+}
+
+function fillNet(slot: string, html: string) {
+	fill(slot, html);
+	const root = app.querySelector<HTMLElement>(`[data-slot="${slot}"] [data-net]`);
+	if (root) drawNet(root);
+}
+
+const RED_NOTA_EMPRESA = () =>
+	t(
+		'Cada línea une uno de sus órganos con otra empresa que está entre los 10 mayores proveedores de ese órgano, por importe. Compartir órganos es normal entre empresas del mismo sector: la red enseña el mercado, no prueba nada.',
+		'Each line joins one of its authorities with another company among that authority’s 10 largest suppliers by amount. Sharing authorities is normal among companies in the same sector: the network shows the market, it proves nothing.',
+	);
+const RED_NOTA_ORGANO = () =>
+	t(
+		'Cada línea une uno de sus proveedores con otro órgano que está entre los 10 que más le adjudican, por importe. Compartir proveedores es normal entre órganos que compran lo mismo: la red enseña el mercado, no prueba nada.',
+		'Each line joins one of its suppliers with another authority among the 10 that award it the most by amount. Sharing suppliers is normal among authorities that buy the same things: the network shows the market, it proves nothing.',
+	);
+
 /** Lo que una vista deja por hacer después de pintarse (p. ej. rellenar listas). */
 let afterRender: (() => Promise<void>) | null = null;
 
@@ -377,6 +440,32 @@ async function empresa(nif: string): Promise<string> {
 		query(`SELECT ${AWARD_COLS} FROM ${A} WHERE adjudicatario_nif = ? ORDER BY fecha DESC NULLS LAST LIMIT 100`, nif),
 		query(BAJA('adjudicatario_nif = ?', A), nif),
 	]);
+	afterRender = async () => {
+		const left = organos.slice(0, RED_IZQ);
+		const index = new Map(left.map((o, i) => [String(o.organo), i]));
+		const rows = await redRows(tables.redOrgano, 'organo', [...index.keys()]);
+		const right: NetRight[] = segundoGrado(rows, 'organo', 'nif', index, nif).map(([k, a]) => ({
+			label: a.label,
+			href: empresaHref(k),
+			meta: `${t(`en ${a.links.size} de estos órganos`, `at ${a.links.size} of these authorities`)} · ${money(a.importe)}`,
+			links: [...a.links].sort((x, y) => x - y),
+		}));
+		fillNet(
+			'red',
+			right.length
+				? netHtml(
+						left.map((o) => ({ label: String(o.organo), href: organoHref(o.organo), meta: money(o.importe) })),
+						orderRight(right),
+						{
+							left: t('Sus órganos principales', 'Its main authorities'),
+							right: t('Otras empresas entre sus mayores proveedores', 'Other companies among their largest suppliers'),
+							caption: RED_NOTA_EMPRESA(),
+							linksLabel: (n, c) => (c === 1 ? t(`Con el órgano ${n}`, `With authority ${n}`) : t(`Con los órganos ${n}`, `With authorities ${n}`)),
+						},
+					)
+				: empty(t('Ninguna otra empresa está entre los mayores proveedores de sus órganos.', 'No other company is among the largest suppliers of its authorities.')),
+		);
+	};
 	const solo = lista.filter((r) => r.ofertas != null && r.fuente !== 'menores');
 	const unica = solo.length ? solo.filter((r) => r.ofertas === 1).length / solo.length : null;
 	return `
@@ -402,6 +491,7 @@ async function empresa(nif: string): Promise<string> {
 				)
 				.join('')}</ol>
 		</section>
+		${netSection('red', t('Con quién comparte órganos', 'Who it shares authorities with'))}
 		<section>
 			<h2>${t('Adjudicaciones', 'Awards')}${lista.length === 100 ? t(' (las 100 más recientes)', ' (latest 100)') : ''}</h2>
 			${awardsTable(lista, { showEmpresa: false })}
@@ -431,6 +521,32 @@ async function organo(name: string): Promise<string> {
 	const total = Number(o.importe) || 0;
 	for (const prov of proveedores) prov.peso = total ? Math.min(1, (Number(prov.importe) || 0) / total) : null;
 	const top = proveedores[0];
+	afterRender = async () => {
+		const left = proveedores.slice(0, RED_IZQ);
+		const index = new Map(left.map((p, i) => [String(p.nif), i]));
+		const rows = await redRows(tables.redEmpresa, 'nif', [...index.keys()]);
+		const right: NetRight[] = segundoGrado(rows, 'nif', 'organo', index, name).map(([k, a]) => ({
+			label: k,
+			href: organoHref(k),
+			meta: `${t(`con ${a.links.size} de estos proveedores`, `with ${a.links.size} of these suppliers`)} · ${money(a.importe)}`,
+			links: [...a.links].sort((x, y) => x - y),
+		}));
+		fillNet(
+			'red',
+			right.length
+				? netHtml(
+						left.map((p) => ({ label: String(p.nombre), href: empresaHref(p.nif), meta: money(p.importe) })),
+						orderRight(right),
+						{
+							left: t('Sus mayores proveedores', 'Its largest suppliers'),
+							right: t('Otros órganos que más les adjudican', 'Other authorities that award them the most'),
+							caption: RED_NOTA_ORGANO(),
+							linksLabel: (n, c) => (c === 1 ? t(`Con el proveedor ${n}`, `With supplier ${n}`) : t(`Con los proveedores ${n}`, `With suppliers ${n}`)),
+						},
+					)
+				: empty(t('Sus proveedores no están entre los mayores de ningún otro órgano.', 'Its suppliers are not among the largest of any other authority.')),
+		);
+	};
 	return `
 	${header()}
 	<main id="main">
@@ -461,6 +577,7 @@ async function organo(name: string): Promise<string> {
 					.join('')}</ul>
 			</section>
 		</div>
+		${netSection('red', t('Con quién comparte proveedores', 'Who it shares suppliers with'))}
 		<section>
 			<h2>${t('Adjudicaciones', 'Awards')}${lista.length === 100 ? t(' (las 100 más recientes)', ' (latest 100)') : ''}</h2>
 			${awardsTable(lista, { showOrgano: false })}
@@ -485,6 +602,7 @@ async function metodo(): Promise<string> {
 			<li>For records from regional platforms, the link goes to the record on that platform.</li>
 			<li>Contract subject search looks for whole words of three letters or more, ignoring case and accents, and shows the largest amounts first. The number next to the heading counts every award that has all the words.</li>
 			<li>The median discount compares the amount awarded with the tender budget, excluding VAT. It only counts tenders without lots (the budget covers the whole tender) with an amount between zero and the budget.</li>
+			<li>Each page’s network uses, by amount, each authority’s 10 largest suppliers and the 10 authorities that award most to each company; it draws up to 8 direct neighbours and 12 second-degree ones, those shared by more than one first. Sharing authorities or suppliers is normal within a sector: it is a way to see the market, not proof of anything.</li>
 			<li>The share of single-bid awards excludes minor contracts, which are awarded without competition by definition.</li>
 			<li>The same tender is published many times, once per status change. Only the latest version is kept.</li>
 			<li>An award is each result with a winning company identified by its tax ID (NIF). A tender with lots can have several.</li>
@@ -517,6 +635,7 @@ async function metodo(): Promise<string> {
 			<li>En los expedientes de plataformas autonómicas, el enlace lleva a la ficha en esa plataforma.</li>
 			<li>La búsqueda en el objeto del contrato busca palabras enteras de tres letras o más, sin distinguir mayúsculas ni tildes, y muestra primero las de mayor importe. El número junto al título cuenta todas las que tienen todas las palabras.</li>
 			<li>La baja mediana compara el importe adjudicado con el presupuesto base de licitación, sin IVA. Solo cuenta expedientes sin lotes (el presupuesto es del expediente entero) y con importe entre cero y el presupuesto.</li>
+			<li>La red de cada ficha usa, por importe, los 10 mayores proveedores de cada órgano y los 10 órganos que más adjudican a cada empresa; dibuja hasta 8 vecinos directos y 12 de segundo grado, primero los que comparten más de uno. Compartir órganos o proveedores es normal dentro de un sector: es una forma de ver el mercado, no una prueba de nada.</li>
 			<li>El porcentaje de adjudicaciones con una sola oferta no cuenta los contratos menores, que se adjudican sin concurrencia por definición.</li>
 			<li>Un mismo expediente se publica muchas veces, una por cada cambio de estado. Se guarda solo la versión más reciente.</li>
 			<li>Una adjudicación es cada resultado con empresa ganadora identificada por NIF. Un expediente con lotes puede tener varias.</li>

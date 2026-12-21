@@ -68,6 +68,33 @@ def palabras(text: str | None) -> list[str]:
     return list(seen)
 
 
+RED = 10
+
+
+def write_red(db: duckdb.DuckDBPyConnection, out: Path) -> None:
+    db.execute(
+        """CREATE TABLE aristas AS
+        SELECT organo, adjudicatario_nif AS nif, count(*) AS n, sum(importe) AS importe
+        FROM adjudicaciones WHERE organo IS NOT NULL GROUP BY 1, 2"""
+    )
+    for kind, key, sql in (
+        ("red_organo", "organo",
+         f"""SELECT a.organo, a.nif, e.nombre, a.n, a.importe FROM aristas a JOIN empresas e USING (nif)
+             QUALIFY row_number() OVER (PARTITION BY a.organo ORDER BY a.importe DESC NULLS LAST, a.n DESC, a.nif) <= {RED}"""),
+        ("red_empresa", "nif",
+         f"""SELECT nif, organo, n, importe FROM aristas
+             QUALIFY row_number() OVER (PARTITION BY nif ORDER BY importe DESC NULLS LAST, n DESC, organo) <= {RED}"""),
+    ):
+        db.execute(f"CREATE TABLE {kind} AS SELECT *, bucket({key}) AS b FROM ({sql})")
+        folder = out / kind
+        folder.mkdir(exist_ok=True)
+        for i in range(BUCKETS):
+            db.execute(
+                f"COPY (SELECT * EXCLUDE (b) FROM {kind} WHERE b = {i} ORDER BY {key}, importe DESC NULLS LAST) "
+                f"TO '{folder / f'{i}.parquet'}' (FORMAT parquet, COMPRESSION zstd)"
+            )
+
+
 def write_gz(path: Path, value: object) -> None:
     """GitHub Pages no sirve .gz como Content-Encoding: la web los descomprime
     con DecompressionStream. Así el sitio ocupa lo mismo que se transfiere."""
@@ -300,6 +327,11 @@ def main() -> None:
                     f"COPY (SELECT * EXCLUDE (be, bo) FROM adj_b WHERE {col} = {i} ORDER BY fecha DESC) "
                     f"TO '{folder / f'{i}.parquet'}' (FORMAT parquet, COMPRESSION zstd)"
                 )
+
+        # Red empresa-órgano: los RED mayores proveedores de cada órgano y los RED
+        # mayores órganos de cada empresa, por importe. Con eso la web dibuja, sin
+        # bajar los cubos enteros, qué otras empresas ganan en los mismos órganos.
+        write_red(db, args.out)
 
         # Búsqueda por el objeto: filas numeradas en trozos + índice de palabras.
         write_search(db, args.out)
