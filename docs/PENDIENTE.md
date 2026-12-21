@@ -48,3 +48,12 @@ La Action ya genera todo: descarga de los 36 ZIP de 2026 de las tres fuentes en 
 - Con una sola oferta (sin menores): 41 %.
 - `web/public/data`: 280 MB, por debajo del 1 GB de Pages.
 - Release: `adjudicaciones.parquet` 60 MB, `contratos.parquet` 70 MB.
+
+## Publicada (21-12-2026)
+
+Los pasos 1 y 2 están hechos: el repo es público y la Action ya publica en **https://felixcorcoran.github.io/lupa-contratos/**. Comprobado en el navegador: portada en 1 s y listas en 4,5 s (13,7 MB la primera vez, casi todo el motor DuckDB), búsqueda y fichas en 1,3 s (0,7 MB), red y RSS funcionando, sin errores.
+
+- 950.318 adjudicaciones de 811.226 expedientes, 174.602 empresas y 15.849 órganos; 41 % con una sola oferta (sin menores).
+- Sitio: 627 MB en 180.196 ficheros, de ellos 170.019 canales RSS. Por debajo del 1 GB, pero en 2027 crecerá: sube `DESDE` cuando la Action avise de que pasa de 900 MB.
+
+Falta el paso 3: el dominio `lupa.felixcorcoran.es` aún no resuelve. Hasta que esté, los enlaces de los canales RSS (que apuntan a ese dominio) y la imagen de `og:image` no funcionan. Si prefieres no usar el dominio, cambia `SITE` en `etl/build.py` y `og:image` en `web/index.html` por la dirección de github.io.
