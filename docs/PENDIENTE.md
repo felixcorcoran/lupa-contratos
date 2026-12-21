@@ -57,3 +57,9 @@ Los pasos 1 y 2 están hechos: el repo es público y la Action ya publica en **h
 - Sitio: 627 MB en 180.196 ficheros, de ellos 170.019 canales RSS. Por debajo del 1 GB, pero en 2027 crecerá: sube `DESDE` cuando la Action avise de que pasa de 900 MB.
 
 Falta el paso 3: el dominio `lupa.felixcorcoran.es` aún no resuelve. Hasta que esté, los enlaces de los canales RSS (que apuntan a ese dominio) y la imagen de `og:image` no funcionan. Si prefieres no usar el dominio, cambia `SITE` en `etl/build.py` y `og:image` en `web/index.html` por la dirección de github.io.
+
+## Dominio (21-12-2026)
+
+`lupa.felixcorcoran.es` ya apunta a GitHub Pages (CNAME en DonDominio) y sirve la Lupa con HTTPS y certificado válido. Comprobado en el navegador: portada, búsqueda, fichas, red y RSS, sin errores; `og.png` y los canales RSS responden en el dominio.
+
+Queda: marcar **Enforce HTTPS** en Settings → Pages en cuanto GitHub lo permita (ahora `http://` no redirige a `https://`). Después, fusionar la rama del portfolio.
