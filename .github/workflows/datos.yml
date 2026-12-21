@@ -75,6 +75,14 @@ jobs:
           npm ci
           npm run build
 
+      # GitHub Pages admite sitios de hasta 1 GB: aviso antes de llegar.
+      - name: Comprobar el tamaño del sitio
+        run: |
+          mb=$(du -sm --apparent-size web/dist | cut -f1)
+          files=$(find web/dist -type f | wc -l)
+          echo "Sitio: ${mb} MB en ${files} ficheros"
+          if [ "$mb" -gt 900 ]; then echo "::warning::El sitio ocupa ${mb} MB; GitHub Pages admite 1 GB. Sube DESDE en el workflow."; fi
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist

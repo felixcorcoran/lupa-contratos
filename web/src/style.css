@@ -815,3 +815,30 @@ td.flag {
 		transition: none;
 	}
 }
+
+/* ---------- RSS ---------- */
+
+.rss {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem 0.75rem;
+	margin: 0.5rem 0 1.25rem;
+}
+
+.rss[hidden] {
+	display: none;
+}
+
+.rss a {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	min-height: 2rem;
+	font-size: 0.9rem;
+}
+
+.rss .meta {
+	font-size: 0.8rem;
+	color: var(--ink-2);
+}

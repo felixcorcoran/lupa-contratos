@@ -126,5 +126,24 @@ class PalabrasTest(unittest.TestCase):
         self.assertEqual(bucket("limpieza"), 80)
 
 
+class FeedsTest(unittest.TestCase):
+    def test_canal(self):
+        import datetime as dt
+        import xml.dom.minidom
+
+        from build import item, organo_id, rss
+
+        # Mismo resultado que organoId() en web/src/feeds.ts (SHA-1, 16 hex).
+        self.assertEqual(organo_id("Pleno del Ayuntamiento de Boadilla del Monte"), "69f7b4adb7659af5")
+        row = {
+            "fecha": dt.date(2026, 11, 3), "objeto": "Obras <urgentes> & reparación\x07", "evl": "abc%3D",
+            "lote": None, "adjudicatario_nif": "B1", "importe": 1000.0,
+        }
+        doc = rss("Prueba & más", "https://x/#/", "https://x/f.xml", "d", [item(row, "A · 1.000 €", "https://x/")], "Tue, 03 Nov 2026 00:00:00 +0000")
+        dom = xml.dom.minidom.parseString(doc.encode())
+        self.assertEqual(dom.getElementsByTagName("title")[1].firstChild.data, "Obras <urgentes> & reparación")
+        self.assertIn("idEvl=abc%3D", dom.getElementsByTagName("link")[1].firstChild.data)
+
+
 if __name__ == "__main__":
     unittest.main()

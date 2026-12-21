@@ -4,6 +4,7 @@ import '@fontsource-variable/archivo';
 import '@fontsource/jetbrains-mono/400.css';
 import './style.css';
 
+import { announce, empresaFeed, mayoresFeed, organoFeed } from './feeds';
 import { drawNet, netHtml, orderRight, type NetRight } from './net';
 import { porObjeto } from './search';
 import { connect, query, tables, type Row } from './db';
@@ -222,6 +223,28 @@ function bajaStat(baja: Row | undefined): string {
 	);
 }
 
+// ---------- RSS ----------
+
+const RSS_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="3" cy="13" r="2" fill="currentColor"/><path d="M1 7a8 8 0 0 1 8 8M1 2a13 13 0 0 1 13 13" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+
+/** El canal que la vista en pantalla quiere anunciar; route() lo comprueba y lo enseña. */
+let pendingFeed: { url: string; title: string } | null = null;
+
+function rssLink(note: string): string {
+	return `<p class="rss" data-rss hidden><a href="" type="application/rss+xml">${RSS_ICON}<span>${t('Seguir por RSS', 'Follow via RSS')}</span></a><span class="meta">${esc(note)}</span></p>`;
+}
+
+/** Enseña el enlace solo si el canal existe (no lo hay, p. ej., sin adjudicaciones fechadas). */
+async function enableRss(feed: { url: string; title: string }) {
+	const res = await fetch(feed.url, { method: 'HEAD' }).catch(() => null);
+	if (!res?.ok || !(res.headers.get('content-type') ?? '').includes('xml')) return;
+	const el = app.querySelector<HTMLElement>('[data-rss]');
+	if (!el) return;
+	el.querySelector('a')!.href = feed.url;
+	el.hidden = false;
+	announce(feed.url, feed.title);
+}
+
 /** Cuántos vecinos directos y de segundo grado se dibujan en la red. */
 const RED_IZQ = 8;
 const RED_DER = 12;
@@ -300,6 +323,7 @@ const placeholder = (slot: string) =>
 
 async function home(): Promise<string> {
 	const r = await getResumen();
+	pendingFeed = { url: mayoresFeed, title: t('Las mayores adjudicaciones de la semana', 'The largest awards of the week') };
 	afterRender = async () => {
 		const [E, O, D] = await Promise.all([tables.empresas(), tables.organos(), tables.destacadas()]);
 		const [top, solo, grandes] = await Promise.all([
@@ -362,6 +386,7 @@ async function home(): Promise<string> {
 
 		<section>
 			<h2>${t('Las adjudicaciones más grandes del último mes con datos', 'The largest awards in the latest month of data')}</h2>
+			${rssLink(t('las 30 mayores de cada semana, en tu lector de RSS', 'the 30 largest each week, in your RSS reader'))}
 			${placeholder('grandes')}
 		</section>
 	</main>`;
@@ -466,6 +491,7 @@ async function empresa(nif: string): Promise<string> {
 				: empty(t('Ninguna otra empresa está entre los mayores proveedores de sus órganos.', 'No other company is among the largest suppliers of its authorities.')),
 		);
 	};
+	pendingFeed = { url: empresaFeed(nif), title: `${e.nombre} · Lupa de contratos` };
 	const solo = lista.filter((r) => r.ofertas != null && r.fuente !== 'menores');
 	const unica = solo.length ? solo.filter((r) => r.ofertas === 1).length / solo.length : null;
 	return `
@@ -473,6 +499,7 @@ async function empresa(nif: string): Promise<string> {
 	<main id="main">
 		<p class="kicker">${t('Empresa adjudicataria', 'Winning company')} · <span class="mono">${esc(e.nif)}</span></p>
 		<h1 class="page">${esc(e.nombre)}</h1>
+		${rssLink(t('sus 5 últimas adjudicaciones, en tu lector de RSS; se actualiza cada noche', 'its latest 5 awards in your RSS reader; updated every night'))}
 		${nombres.length > 1 ? `<details class="note variants"><summary>${t(`Aparece con ${nombres.length} nombres distintos para el mismo NIF. Se agrupan por NIF, no por nombre.`, `It appears under ${nombres.length} different names for the same tax ID. Awards are grouped by tax ID, not by name.`)}</summary><ul>${nombres.map((n) => `<li>${quote(esc(n.nombre))} <span class="meta">${t(plural(n.n, 'vez', 'veces'), plural(n.n, 'time', 'times'))}</span></li>`).join('')}</ul></details>` : ''}
 		<dl class="stats">
 			${stat(t('Importe adjudicado', 'Amount awarded'), money(e.importe), t('sin IVA', 'excl. VAT'))}
@@ -521,6 +548,7 @@ async function organo(name: string): Promise<string> {
 	const total = Number(o.importe) || 0;
 	for (const prov of proveedores) prov.peso = total ? Math.min(1, (Number(prov.importe) || 0) / total) : null;
 	const top = proveedores[0];
+	pendingFeed = { url: await organoFeed(name), title: `${name} · Lupa de contratos` };
 	afterRender = async () => {
 		const left = proveedores.slice(0, RED_IZQ);
 		const index = new Map(left.map((p, i) => [String(p.nif), i]));
@@ -553,9 +581,10 @@ async function organo(name: string): Promise<string> {
 		<p class="kicker">${t('Órgano de contratación', 'Contracting authority')}${o.nif ? ` · <span class="mono">${esc(o.nif)}</span>` : ''}</p>
 		<h1 class="page">${esc(o.organo)}</h1>
 		${o.jerarquia ? `<p class="crumbs">${esc(o.jerarquia)}</p>` : ''}
+		${rssLink(t('sus 5 últimas adjudicaciones, en tu lector de RSS; se actualiza cada noche', 'its latest 5 awards in your RSS reader; updated every night'))}
 		<dl class="stats">
 			${stat(t('Importe adjudicado', 'Amount awarded'), money(o.importe), t('sin IVA', 'excl. VAT'))}
-			${stat(t('Adjudicaciones', 'Awards'), num(o.adjudicaciones), t(`de ${num(o.expedientes)} expedientes`, `from ${num(o.expedientes)} tenders`))}
+			${stat(t('Adjudicaciones', 'Awards'), num(o.adjudicaciones), t(`de ${plural(o.expedientes, 'expediente', 'expedientes')}`, `from ${plural(o.expedientes, 'tender', 'tenders')}`))}
 			${stat(t('Con una sola oferta', 'Single bid'), share(o.oferta_unica), t('de las que publican el nº de ofertas, sin contar menores', 'of those publishing the number of bids, excluding minor contracts'))}
 			${stat(t('Al primer proveedor', 'To the top supplier'), share(top?.peso), top ? String(top.nombre) : '')}
 			${bajaStat(baja)}
@@ -603,6 +632,7 @@ async function metodo(): Promise<string> {
 			<li>Contract subject search looks for whole words of three letters or more, ignoring case and accents, and shows the largest amounts first. The number next to the heading counts every award that has all the words.</li>
 			<li>The median discount compares the amount awarded with the tender budget, excluding VAT. It only counts tenders without lots (the budget covers the whole tender) with an amount between zero and the budget.</li>
 			<li>Each page’s network uses, by amount, each authority’s 10 largest suppliers and the 10 authorities that award most to each company; it draws up to 8 direct neighbours and 12 second-degree ones, those shared by more than one first. Sharing authorities or suppliers is normal within a sector: it is a way to see the market, not proof of anything.</li>
+			<li>Each company and each authority has an RSS feed with its latest 5 awards by date, and another feed lists the 30 largest of the last week. They are rebuilt every night; an RSS reader that checks daily will flag each new award. Feed text is in Spanish, like the data.</li>
 			<li>The share of single-bid awards excludes minor contracts, which are awarded without competition by definition.</li>
 			<li>The same tender is published many times, once per status change. Only the latest version is kept.</li>
 			<li>An award is each result with a winning company identified by its tax ID (NIF). A tender with lots can have several.</li>
@@ -636,6 +666,7 @@ async function metodo(): Promise<string> {
 			<li>La búsqueda en el objeto del contrato busca palabras enteras de tres letras o más, sin distinguir mayúsculas ni tildes, y muestra primero las de mayor importe. El número junto al título cuenta todas las que tienen todas las palabras.</li>
 			<li>La baja mediana compara el importe adjudicado con el presupuesto base de licitación, sin IVA. Solo cuenta expedientes sin lotes (el presupuesto es del expediente entero) y con importe entre cero y el presupuesto.</li>
 			<li>La red de cada ficha usa, por importe, los 10 mayores proveedores de cada órgano y los 10 órganos que más adjudican a cada empresa; dibuja hasta 8 vecinos directos y 12 de segundo grado, primero los que comparten más de uno. Compartir órganos o proveedores es normal dentro de un sector: es una forma de ver el mercado, no una prueba de nada.</li>
+			<li>Cada empresa y cada órgano tiene un canal RSS con sus 5 últimas adjudicaciones por fecha, y hay otro con las 30 mayores de la última semana. Se rehacen cada noche; un lector de RSS que los mire a diario avisa de cada adjudicación nueva. Los textos del canal van en español, como los datos.</li>
 			<li>El porcentaje de adjudicaciones con una sola oferta no cuenta los contratos menores, que se adjudican sin concurrencia por definición.</li>
 			<li>Un mismo expediente se publica muchas veces, una por cada cambio de estado. Se guarda solo la versión más reciente.</li>
 			<li>Una adjudicación es cada resultado con empresa ganadora identificada por NIF. Un expediente con lotes puede tener varias.</li>
@@ -700,9 +731,13 @@ async function route() {
 	app.setAttribute('aria-busy', 'true');
 	if (!app.querySelector('main')) app.innerHTML = `${header()}<main id="main">${loading(t('Cargando el motor de consultas…', 'Loading the query engine…'))}</main>`;
 	else app.querySelector('main')!.insertAdjacentHTML('afterbegin', loading());
+	announce(null);
 	try {
 		afterRender = null;
+		pendingFeed = null;
 		app.innerHTML = await view;
+		const feed = pendingFeed as { url: string; title: string } | null;
+		if (feed) enableRss(feed);
 		const after = afterRender as (() => Promise<void>) | null;
 		if (after) {
 			afterRender = null;

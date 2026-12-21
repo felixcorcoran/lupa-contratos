@@ -16,6 +16,9 @@ import argparse
 import datetime as dt
 import io
 import gzip
+import hashlib
+from email.utils import format_datetime
+from xml.sax.saxutils import escape as xml_escape
 import json
 import re
 import struct
@@ -69,6 +72,135 @@ def palabras(text: str | None) -> list[str]:
 
 
 RED = 10
+
+# Canales RSS: uno por empresa y uno por órgano, con sus POR_CANAL últimas
+# adjudicaciones por fecha, y uno general con las mayores de la última semana.
+# Pocas por canal a propósito: hay decenas de miles de canales y Pages admite
+# 1 GB; los lectores RSS miran cada día y la Action rehace los canales cada noche.
+POR_CANAL = 5
+SITE = "https://lupa.felixcorcoran.es"
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def organo_id(name: str) -> str:
+    """Nombre de fichero estable para un órgano. Igual que organoId() en web/src/feeds.ts."""
+    return hashlib.sha1(name.encode("utf-8")).hexdigest()[:16]
+
+
+def ficha(evl: str | None) -> str | None:
+    if not evl:
+        return None
+    if evl.startswith("https://"):
+        return evl
+    if re.fullmatch(r"[A-Za-z0-9%._~-]+", evl):
+        return f"https://contrataciondelestado.es/wps/poc?uri=deeplink:detalle_licitacion&idEvl={evl}"
+    return None
+
+
+def x(value: object) -> str:
+    return xml_escape(CONTROL.sub("", str(value or "")))
+
+
+def euros(v: float | None) -> str:
+    if v is None:
+        return "importe no publicado"
+    return f"{v:,.0f} €".replace(",", ".")
+
+
+def rss(title: str, page: str, self_url: str, description: str, items: list[str], built: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
+        f"<title>{x(title)}</title><link>{x(page)}</link><description>{x(description)}</description>"
+        f'<language>es</language><lastBuildDate>{built}</lastBuildDate>'
+        f'<atom:link href="{x(self_url)}" rel="self" type="application/rss+xml"/>'
+        + "".join(items)
+        + "</channel></rss>\n"
+    )
+
+
+def item(row: dict, detail: str, fallback: str) -> str:
+    fecha = row["fecha"]
+    when = format_datetime(dt.datetime(fecha.year, fecha.month, fecha.day, tzinfo=dt.timezone.utc))
+    link = ficha(row["evl"]) or fallback
+    guid = hashlib.sha1(f"{row['evl']}|{row['lote']}|{row['adjudicatario_nif']}".encode()).hexdigest()[:20]
+    objeto = str(row["objeto"] or "Sin objeto publicado")
+    title = objeto if len(objeto) <= 150 else objeto[:149].rstrip() + "…"
+    return (
+        f"<item><title>{x(title)}</title><link>{x(link)}</link>"
+        f'<guid isPermaLink="false">{guid}</guid><pubDate>{when}</pubDate>'
+        f"<description>{x(detail)}</description></item>"
+    )
+
+
+def write_feeds(db: duckdb.DuckDBPyConnection, out: Path) -> int:
+    built = format_datetime(dt.datetime.now(dt.timezone.utc))
+    base = out / "feeds"
+    count = 0
+    cols = "fecha, objeto, evl, lote, adjudicatario, adjudicatario_nif, organo, importe"
+    valid = "fecha IS NOT NULL AND fecha <= current_date AND adjudicatario_nif IS NOT NULL AND organo IS NOT NULL"
+    for kind, key in (("empresa", "adjudicatario_nif"), ("organo", "organo")):
+        folder = base / kind
+        folder.mkdir(parents=True, exist_ok=True)
+        cur = db.execute(
+            f"""SELECT {cols}, (SELECT nombre FROM empresas WHERE nif = a.adjudicatario_nif) AS nombre
+            FROM adjudicaciones a WHERE {valid}
+            QUALIFY row_number() OVER (PARTITION BY {key} ORDER BY fecha DESC, importe DESC NULLS LAST, evl, lote) <= {POR_CANAL}
+            ORDER BY {key}, fecha DESC, importe DESC NULLS LAST"""
+        )
+        names = [d[0] for d in cur.description]
+        group: list[dict] = []
+
+        def flush(rows: list[dict]) -> None:
+            nonlocal count
+            first = rows[0]
+            if kind == "empresa":
+                nif = first["adjudicatario_nif"]
+                if not re.fullmatch(r"[A-Z0-9]+", nif):
+                    return
+                name, page, file = first["nombre"] or nif, f"{SITE}/#/empresa/{nif}", f"{nif}.xml"
+                detail = lambda r: f"{r['organo']} · {euros(r['importe'])} sin IVA"
+                desc = f"Últimas adjudicaciones a {name} ({nif}) en la contratación pública española."
+            else:
+                name = first["organo"]
+                from urllib.parse import quote
+                page, file = f"{SITE}/#/organo/{quote(name, safe='')}", f"{organo_id(name)}.xml"
+                detail = lambda r: f"{r['adjudicatario']} · {euros(r['importe'])} sin IVA"
+                desc = f"Últimas adjudicaciones de {name}."
+            items = [item(r, detail(r), page) for r in rows]
+            (folder / file).write_text(
+                rss(f"{name} · Lupa de contratos", page, f"{SITE}/data/feeds/{kind}/{file}", desc, items, built),
+                encoding="utf-8",
+            )
+            count += 1
+
+        while batch := cur.fetchmany(10000):
+            for values in batch:
+                row = dict(zip(names, values))
+                if group and group[0][key] != row[key]:
+                    flush(group)
+                    group = []
+                group.append(row)
+        if group:
+            flush(group)
+
+    # Canal general: las 30 mayores de los últimos 7 días con datos.
+    rows = [
+        dict(zip([d[0] for d in c.description], v))
+        for c in [db.execute(
+            f"""SELECT {cols} FROM adjudicaciones a WHERE {valid}
+            AND fecha > (SELECT max(fecha) FROM adjudicaciones WHERE fecha <= current_date) - INTERVAL 7 DAY
+            ORDER BY importe DESC NULLS LAST LIMIT 30"""
+        )]
+        for v in c.fetchall()
+    ]
+    items = [item(r, f"{r['adjudicatario']} · {r['organo']} · {euros(r['importe'])} sin IVA", SITE) for r in rows]
+    (base / "mayores.xml").write_text(
+        rss("Las mayores adjudicaciones de la semana · Lupa de contratos", SITE, f"{SITE}/data/feeds/mayores.xml",
+            "Las 30 adjudicaciones de mayor importe de los últimos 7 días con datos.", items, built),
+        encoding="utf-8",
+    )
+    return count + 1
 
 
 def write_red(db: duckdb.DuckDBPyConnection, out: Path) -> None:
@@ -332,6 +464,9 @@ def main() -> None:
         # mayores órganos de cada empresa, por importe. Con eso la web dibuja, sin
         # bajar los cubos enteros, qué otras empresas ganan en los mismos órganos.
         write_red(db, args.out)
+
+        # Canales RSS para seguir una empresa o un órgano.
+        print(f"  {write_feeds(db, args.out)} canales RSS", file=sys.stderr)
 
         # Búsqueda por el objeto: filas numeradas en trozos + índice de palabras.
         write_search(db, args.out)
